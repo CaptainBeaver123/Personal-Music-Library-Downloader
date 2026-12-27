@@ -8,6 +8,7 @@ import type {
 import { searchMusicBrainz } from "@/services/musicbrainz";
 import { searchJamendo } from "@/services/jamendo";
 import { searchInternetArchive } from "@/services/archive";
+import { searchYouTube } from "@/providers/youtube";
 
 export async function unifiedMusicSearch(params: {
   query: string;
@@ -38,14 +39,16 @@ export async function unifiedMusicSearch(params: {
   const runJamendo = source === "all" || source === "jamendo";
   const runArchive = source === "all" || source === "archive";
   const runMusicBrainz = source === "all" || source === "metadata";
+  const runYouTube = source === "all" || source === "youtube";
 
-  const perProviderLimit = source === "all" ? Math.ceil(pageSize / 2) : pageSize;
+  const perProviderLimit = source === "all" ? Math.ceil(pageSize / 3) : pageSize;
 
   const tasks: Array<Promise<void>> = [];
   const providers: ProviderStatus[] = [];
   let jamendoTracks: DiscoveryTrack[] = [];
   let archiveTracks: DiscoveryTrack[] = [];
   let mbTracks: DiscoveryTrack[] = [];
+  let ytTracks: DiscoveryTrack[] = [];
 
   if (runJamendo) {
     tasks.push(
@@ -123,14 +126,47 @@ export async function unifiedMusicSearch(params: {
     );
   }
 
+  if (runYouTube) {
+    tasks.push(
+      (async () => {
+        try {
+          const res = await searchYouTube(query, filter, perProviderLimit);
+          ytTracks = res.tracks;
+          providers.push({
+            provider: "youtube",
+            label: "YouTube",
+            ok: res.configured,
+            count: res.tracks.length,
+            message: res.configured
+              ? undefined
+              : "Set YOUTUBE_API_KEY in env to enable YouTube music discovery.",
+          });
+        } catch (err) {
+          providers.push({
+            provider: "youtube",
+            label: "YouTube",
+            ok: false,
+            count: 0,
+            message: err instanceof Error ? err.message : "YouTube unavailable.",
+          });
+        }
+      })()
+    );
+  }
+
   await Promise.all(tasks);
 
-  // Interleave results cleanly so users see variety across enabled providers
   const combined: DiscoveryTrack[] = [];
-  const maxLen = Math.max(jamendoTracks.length, archiveTracks.length, mbTracks.length);
+  const maxLen = Math.max(
+    jamendoTracks.length,
+    archiveTracks.length,
+    mbTracks.length,
+    ytTracks.length
+  );
   for (let i = 0; i < maxLen; i++) {
     if (jamendoTracks[i]) combined.push(jamendoTracks[i]);
     if (archiveTracks[i]) combined.push(archiveTracks[i]);
+    if (ytTracks[i]) combined.push(ytTracks[i]);
     if (mbTracks[i]) combined.push(mbTracks[i]);
   }
 

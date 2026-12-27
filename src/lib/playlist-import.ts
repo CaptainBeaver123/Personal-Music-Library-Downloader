@@ -358,6 +358,7 @@ export function getDownloadAvailability(candidate?: DiscoveryTrack): Availabilit
   if (!candidate) return "Unavailable";
   if (candidate.downloadable && candidate.downloadUrl) return "Download Available";
   if (candidate.provider === "musicbrainz") return "Metadata Only";
+  if (candidate.provider === "youtube") return "Streaming Only";
   if (candidate.provider === "jamendo") return "Streaming Only";
   if (candidate.provider === "archive") return "License Restricted";
   return "Unavailable";

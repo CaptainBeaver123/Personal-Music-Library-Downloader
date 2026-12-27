@@ -1,8 +1,14 @@
 export type AudioFormat = "MP3" | "WAV" | "FLAC" | "M4A" | "OGG";
 
-export type TrackSource = "musicbrainz" | "jamendo" | "archive" | "local" | "manual";
+export type TrackSource =
+  | "musicbrainz"
+  | "jamendo"
+  | "archive"
+  | "youtube"
+  | "local"
+  | "manual";
 
-export type ProviderFilter = "all" | "jamendo" | "archive" | "metadata";
+export type ProviderFilter = "all" | "jamendo" | "archive" | "youtube" | "metadata";
 
 export type SearchFilter = "all" | "track" | "artist" | "album";
 
@@ -87,7 +93,7 @@ export interface AppSettings {
 
 export interface DiscoveryTrack {
   id: string;
-  provider: "musicbrainz" | "jamendo" | "archive";
+  provider: "musicbrainz" | "jamendo" | "archive" | "youtube";
   providerLabel: string;
   title: string;
   artist: string;
@@ -97,6 +103,7 @@ export interface DiscoveryTrack {
   albumArt?: string;
   externalUrl?: string;
   license: string;
+  videoCategory?: string;
   downloadable: boolean;
   downloadUrl?: string;
   downloadFormat?: AudioFormat;
@@ -105,7 +112,7 @@ export interface DiscoveryTrack {
 }
 
 export interface ProviderStatus {
-  provider: "musicbrainz" | "jamendo" | "archive";
+  provider: "musicbrainz" | "jamendo" | "archive" | "youtube";
   label: string;
   ok: boolean;
   count: number;

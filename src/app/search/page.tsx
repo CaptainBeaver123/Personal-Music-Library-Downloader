@@ -42,12 +42,14 @@ const SOURCE_OPTIONS: Array<{ value: ProviderFilter; label: string }> = [
   { value: "all", label: "All Sources" },
   { value: "jamendo", label: "Jamendo" },
   { value: "archive", label: "Internet Archive" },
+  { value: "youtube", label: "YouTube" },
   { value: "metadata", label: "Metadata Only" },
 ];
 
 const PROVIDER_BADGE: Record<DiscoveryTrack["provider"], string> = {
   jamendo: "bg-emerald-500/15 text-emerald-300 border-emerald-500/25",
   archive: "bg-sky-500/15 text-sky-300 border-sky-500/25",
+  youtube: "bg-rose-500/15 text-rose-300 border-rose-500/25",
   musicbrainz: "bg-zinc-500/15 text-zinc-300 border-zinc-500/25",
 };
 
@@ -541,11 +543,24 @@ function SearchContent() {
                               href={item.externalUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              title={`View on ${item.providerLabel}`}
-                              className="p-1.5 rounded-lg text-zinc-400 hover:text-[var(--accent)] hover:bg-[var(--bg-elevated)] transition-colors"
-                              aria-label="Open source page"
+                              title={
+                                item.provider === "youtube"
+                                  ? "Open on YouTube"
+                                  : `View on ${item.providerLabel}`
+                              }
+                              className="inline-flex items-center gap-1 p-1.5 rounded-lg text-zinc-400 hover:text-[var(--accent)] hover:bg-[var(--bg-elevated)] transition-colors"
+                              aria-label={
+                                item.provider === "youtube"
+                                  ? "Open on YouTube"
+                                  : "Open source page"
+                              }
                             >
                               <ExternalLink className="h-4 w-4" />
+                              {item.provider === "youtube" && (
+                                <span className="text-[11px] font-medium hidden xl:inline">
+                                  Open on YouTube
+                                </span>
+                              )}
                             </a>
                           )}
                         </div>

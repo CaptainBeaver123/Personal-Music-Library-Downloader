@@ -3,7 +3,13 @@ import { unifiedMusicSearch } from "@/services/musicSearch";
 import type { ProviderFilter, SearchFilter } from "@/types/music";
 
 const VALID_FILTERS = new Set<SearchFilter>(["all", "track", "artist", "album"]);
-const VALID_SOURCES = new Set<ProviderFilter>(["all", "jamendo", "archive", "metadata"]);
+const VALID_SOURCES = new Set<ProviderFilter>([
+  "all",
+  "jamendo",
+  "archive",
+  "youtube",
+  "metadata",
+]);
 
 export async function GET(req: NextRequest) {
   try {
