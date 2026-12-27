@@ -15,6 +15,8 @@ import {
   AlertCircle,
   CheckCircle2,
   XCircle,
+  RefreshCw,
+  FileSpreadsheet,
 } from "lucide-react";
 import { useSonora } from "@/components/SonoraProvider";
 import {
@@ -27,6 +29,7 @@ import {
   parseArtistTitleFromFileName,
 } from "@/lib/format";
 import { downloadLocalBlob } from "@/lib/export";
+import { exportDownloadHistoryToCsv } from "@/lib/playlist-import";
 import type { LocalAudioFile } from "@/types/music";
 
 function readAudioDuration(blob: Blob): Promise<number | undefined> {
@@ -379,6 +382,32 @@ export default function DownloadsPage() {
                               Cancel
                             </button>
                           )}
+                          {(file.status === "failed" || file.status === "cancelled") &&
+                            file.sourceUrl && (
+                              <button
+                                onClick={() =>
+                                  startAuthorizedDownload({
+                                    url: file.sourceUrl!,
+                                    fileName: file.fileName,
+                                    title: file.title,
+                                    artist: file.artist,
+                                    format: file.format,
+                                    sourceType:
+                                      file.sourceType === "jamendo" ||
+                                      file.sourceType === "archive"
+                                        ? file.sourceType
+                                        : "url",
+                                    sourceLabel: file.sourceLabel,
+                                    license: file.license,
+                                  })
+                                }
+                                className="p-1.5 rounded-lg text-amber-400 hover:bg-amber-500/15 transition-colors"
+                                title="Retry download"
+                                aria-label="Retry download"
+                              >
+                                <RefreshCw className="h-4 w-4" />
+                              </button>
+                            )}
                           {file.status === "completed" && file.blob && (
                             <>
                               <button

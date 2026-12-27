@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ClipboardPaste,
@@ -21,14 +21,23 @@ import {
   ExternalLink,
   Info,
   Save,
+  Plus,
+  ArrowUp,
+  ArrowDown,
+  ChevronLeft,
+  ChevronRight,
+  AlertTriangle,
 } from "lucide-react";
 import { useSonora } from "@/components/SonoraProvider";
 import { Artwork } from "@/components/Artwork";
-import { formatDuration, parseSpotifyReferenceUrl } from "@/lib/format";
+import { createId, formatDuration, parseSpotifyReferenceUrl } from "@/lib/format";
 import {
   computeMatchConfidence,
+  getDownloadAvailability,
   parseCsvPlaylist,
+  parseM3uPlaylist,
   parseTextTrackList,
+  type AvailabilityLabel,
   type ImportedTrackItem,
   type MatchConfidence,
 } from "@/lib/playlist-import";
@@ -39,6 +48,8 @@ import type {
 } from "@/types/music";
 
 type MatchStatus = "idle" | "searching" | "matched" | "not_found" | "skipped" | "error";
+type SummaryFilter = "all" | "downloadable" | "review" | "unavailable" | "downloaded";
+type SortOption = "order" | "title" | "artist" | "confidence" | "availability";
 
 interface TrackMatchState {
   status: MatchStatus;
@@ -54,6 +65,16 @@ const CONFIDENCE_STYLES: Record<MatchConfidence["level"], string> = {
   low: "bg-rose-500/15 text-rose-300 border-rose-500/25",
 };
 
+const AVAILABILITY_STYLES: Record<AvailabilityLabel, string> = {
+  "Download Available": "text-[var(--accent)]",
+  "Streaming Only": "text-sky-400",
+  "Metadata Only": "text-zinc-400",
+  "License Restricted": "text-amber-400",
+  Unavailable: "text-zinc-500",
+};
+
+const PAGE_SIZE = 25;
+
 export default function ImportPlaylistPage() {
   const {
     createPlaylist,
@@ -65,32 +86,39 @@ export default function ImportPlaylistPage() {
     toast,
   } = useSonora();
 
-  // Step 1: Spotify URL Reference
   const [urlInput, setUrlInput] = useState("");
   const [urlError, setUrlError] = useState<string | null>(null);
   const [parsedLink, setParsedLink] = useState<ParsedSpotifyLink | null>(null);
   const [importingUrl, setImportingUrl] = useState(false);
   const [showFallbackNotice, setShowFallbackNotice] = useState(false);
 
-  // Step 2: Compliant metadata import
-  const [importMethod, setImportMethod] = useState<"csv" | "paste">("csv");
+  const [importMethod, setImportMethod] = useState<"file" | "paste">("file");
   const [pastedText, setPastedText] = useState("");
-  const csvInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Step 3: Imported playlist review state
   const [playlistTitle, setPlaylistTitle] = useState("Imported Playlist");
   const [playlistCover, setPlaylistCover] = useState("");
   const [items, setItems] = useState<ImportedTrackItem[]>([]);
 
-  // Step 4: Batch matching state
+  // Add missing track inline form
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [addTitle, setAddTitle] = useState("");
+  const [addArtist, setAddArtist] = useState("");
+  const [addAlbum, setAddAlbum] = useState("");
+
+  // Matching & queue state
   const [matches, setMatches] = useState<Record<string, TrackMatchState>>({});
   const [isBatchMatching, setIsBatchMatching] = useState(false);
   const [batchProgress, setBatchProgress] = useState({ done: 0, total: 0 });
   const stopBatchRef = useRef(false);
 
-  // Step 5: Download queue state
   const [queuedIds, setQueuedIds] = useState<string[]>([]);
   const [downloadingQueue, setDownloadingQueue] = useState(false);
+
+  // Filter, sort & pagination
+  const [summaryFilter, setSummaryFilter] = useState<SummaryFilter>("all");
+  const [sortBy, setSortBy] = useState<SortOption>("order");
+  const [page, setPage] = useState(1);
 
   async function handlePasteFromClipboard() {
     try {
@@ -118,7 +146,10 @@ export default function ImportPlaylistPage() {
       const parsed = parseSpotifyReferenceUrl(trimmed);
       setImportingUrl(false);
 
-      if (!parsed || (parsed.type !== "playlist" && parsed.type !== "track" && parsed.type !== "album")) {
+      if (
+        !parsed ||
+        (parsed.type !== "playlist" && parsed.type !== "track" && parsed.type !== "album")
+      ) {
         setParsedLink(null);
         setUrlError(
           "Invalid link format. Use https://open.spotify.com/playlist/ID, /track/ID, or /album/ID."
@@ -135,29 +166,48 @@ export default function ImportPlaylistPage() {
             : `Spotify Track (${parsed.id.slice(0, 6)})`
       );
       setShowFallbackNotice(true);
-    }, 280);
+    }, 240);
   }
 
-  async function handleCsvUpload(fileList: FileList | null) {
+  async function handleFileUpload(fileList: FileList | null) {
     const file = fileList?.[0];
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = parseCsvPlaylist(text);
+      const lower = file.name.toLowerCase();
+
+      let parsed: ImportedTrackItem[] = [];
+      let detectedName: string | undefined;
+
+      if (lower.endsWith(".m3u") || lower.endsWith(".m3u8")) {
+        const res = parseM3uPlaylist(text);
+        parsed = res.tracks;
+        detectedName = res.playlistName;
+      } else {
+        parsed = parseCsvPlaylist(text);
+      }
+
       if (parsed.length === 0) {
-        toast("No tracks found in CSV. Ensure it has Title and Artist columns.", "error");
+        toast("No tracks found in file. Check CSV headers or M3U format.", "error");
         return;
       }
+
       setItems(parsed);
       setMatches({});
       setQueuedIds([]);
-      if (file.name.toLowerCase().endsWith(".csv")) {
-        const cleanName = file.name.replace(/\.csv$/i, "").replace(/[_-]+/g, " ").trim();
+      setPage(1);
+      if (detectedName) {
+        setPlaylistTitle(detectedName);
+      } else {
+        const cleanName = file.name
+          .replace(/\.(csv|m3u8?)$/i, "")
+          .replace(/[_-]+/g, " ")
+          .trim();
         if (cleanName) setPlaylistTitle(cleanName);
       }
-      toast(`Imported ${parsed.length} tracks from CSV.`, "success");
+      toast(`Imported ${parsed.length} tracks from ${file.name}.`, "success");
     } catch {
-      toast("Could not read CSV file.", "error");
+      toast("Could not read playlist file.", "error");
     }
   }
 
@@ -170,11 +220,42 @@ export default function ImportPlaylistPage() {
     setItems(parsed);
     setMatches({});
     setQueuedIds([]);
+    setPage(1);
     toast(`Imported ${parsed.length} tracks from pasted list.`, "success");
+  }
+
+  function handleAddMissingTrack(e: React.FormEvent) {
+    e.preventDefault();
+    if (!addTitle.trim()) return;
+    const newItem: ImportedTrackItem = {
+      id: createId("imp"),
+      title: addTitle.trim(),
+      artist: addArtist.trim() || "Unknown Artist",
+      album: addAlbum.trim(),
+      durationMs: 0,
+      selected: false,
+    };
+    setItems((prev) => [...prev, newItem]);
+    setAddTitle("");
+    setAddArtist("");
+    setAddAlbum("");
+    setShowAddForm(false);
+    toast(`Added "${newItem.title}".`, "success");
   }
 
   function updateImportedItem(id: string, partial: Partial<ImportedTrackItem>) {
     setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...partial } : it)));
+  }
+
+  function moveImportedItem(id: string, direction: -1 | 1) {
+    setItems((prev) => {
+      const idx = prev.findIndex((i) => i.id === id);
+      const target = idx + direction;
+      if (idx === -1 || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
   }
 
   function removeImportedItem(id: string) {
@@ -202,9 +283,8 @@ export default function ImportPlaylistPage() {
         page: "1",
       });
       const response = await fetch(`/api/search?${params.toString()}`);
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
       const data = (await response.json()) as UnifiedSearchResponse;
       const candidates = data.results ?? [];
 
@@ -214,7 +294,6 @@ export default function ImportPlaylistPage() {
         return notFound;
       }
 
-      // Rank candidates conservatively by title + artist similarity; prefer downloadable on ties
       const ranked = candidates
         .map((candidate) => ({
           candidate,
@@ -237,7 +316,10 @@ export default function ImportPlaylistPage() {
         status: "matched",
         bestMatch: top.candidate,
         confidence: top.confidence,
-        decision: top.confidence.level === "high" ? "confirmed" : undefined,
+        decision:
+          top.confidence.level === "high" && !top.confidence.variantWarning
+            ? "confirmed"
+            : undefined,
       };
       setMatches((prev) => ({ ...prev, [item.id]: state }));
       return state;
@@ -251,26 +333,31 @@ export default function ImportPlaylistPage() {
     }
   }
 
+  // Controlled concurrency batch matching (2 concurrent requests to respect API rate limits)
   async function handleBatchMatch() {
     if (items.length === 0) return;
     stopBatchRef.current = false;
     setIsBatchMatching(true);
     setBatchProgress({ done: 0, total: items.length });
 
+    let cursor = 0;
     let completed = 0;
-    for (const item of items) {
-      if (stopBatchRef.current) break;
-      const current = matches[item.id];
-      if (current?.status === "skipped") {
+    const concurrency = 2;
+
+    async function worker() {
+      while (cursor < items.length && !stopBatchRef.current) {
+        const currentItem = items[cursor++];
+        if (!currentItem) break;
+        if (matches[currentItem.id]?.status !== "skipped") {
+          await matchSingleTrack(currentItem);
+          await new Promise((r) => setTimeout(r, 200)); // polite rate-limit pacing
+        }
         completed++;
         setBatchProgress({ done: completed, total: items.length });
-        continue;
       }
-      await matchSingleTrack(item);
-      completed++;
-      setBatchProgress({ done: completed, total: items.length });
     }
 
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
     setIsBatchMatching(false);
     toast("Batch matching finished.", "success");
   }
@@ -281,8 +368,8 @@ export default function ImportPlaylistPage() {
     );
   }
 
-  async function handleDownloadQueue() {
-    const eligible = queuedIds
+  async function runDownloadForIds(targetIds: string[]) {
+    const eligible = targetIds
       .map((id) => ({ id, match: matches[id]?.bestMatch }))
       .filter(
         (entry): entry is { id: string; match: DiscoveryTrack } =>
@@ -290,7 +377,7 @@ export default function ImportPlaylistPage() {
       );
 
     if (eligible.length === 0) {
-      toast("Select at least one track with verified download permission.", "info");
+      toast("No tracks with verified download permission are selected.", "info");
       return;
     }
 
@@ -310,6 +397,20 @@ export default function ImportPlaylistPage() {
     }
     setDownloadingQueue(false);
     toast(`Processed ${eligible.length} authorized downloads.`, "success");
+  }
+
+  function handleDownloadEntirePlaylist() {
+    const allEligible = items
+      .filter(
+        (i) =>
+          matches[i.id]?.bestMatch?.downloadable &&
+          matches[i.id]?.bestMatch?.downloadUrl &&
+          matches[i.id]?.decision !== "rejected"
+      )
+      .map((i) => i.id);
+
+    setQueuedIds(allEligible);
+    runDownloadForIds(allEligible);
   }
 
   async function handleSaveAsPlaylist() {
@@ -332,6 +433,8 @@ export default function ImportPlaylistPage() {
           artist: item.artist,
           album: item.album || "Unknown Album",
           durationMs: item.durationMs,
+          releaseYear: item.releaseYear,
+          externalUrl: item.sourceUrl,
           isFavorite: false,
           notes: parsedLink ? `Ref: ${parsedLink.originalUrl}` : "",
           folderIds: [],
@@ -346,7 +449,17 @@ export default function ImportPlaylistPage() {
     toast(`Saved "${pl.name}" with ${items.length} tracks to Playlists.`, "success");
   }
 
-  // Computed summary stats
+  const downloadedUrls = useMemo(
+    () =>
+      new Set(
+        downloads
+          .filter((d) => d.status === "completed" && d.sourceUrl)
+          .map((d) => d.sourceUrl!)
+      ),
+    [downloads]
+  );
+
+  // Summary metrics
   const matchedCount = items.filter((i) => matches[i.id]?.status === "matched").length;
   const downloadableCount = items.filter(
     (i) =>
@@ -354,48 +467,110 @@ export default function ImportPlaylistPage() {
       matches[i.id]?.bestMatch?.downloadable &&
       matches[i.id]?.decision !== "rejected"
   ).length;
-  const notFoundCount = items.filter((i) => matches[i.id]?.status === "not_found").length;
   const manualReviewCount = items.filter(
     (i) =>
       matches[i.id]?.status === "matched" &&
       matches[i.id]?.confidence?.level !== "high" &&
       !matches[i.id]?.decision
   ).length;
+  const unavailableCount = items.filter((i) => {
+    const m = matches[i.id];
+    return (
+      m?.status === "not_found" ||
+      m?.status === "error" ||
+      m?.decision === "rejected" ||
+      (m?.status === "matched" && !m.bestMatch?.downloadable)
+    );
+  }).length;
+
+  // Filtered + sorted + paginated tracks
+  const visibleItems = useMemo(() => {
+    let list = [...items];
+
+    if (summaryFilter === "downloadable") {
+      list = list.filter(
+        (i) =>
+          matches[i.id]?.bestMatch?.downloadable && matches[i.id]?.decision !== "rejected"
+      );
+    } else if (summaryFilter === "review") {
+      list = list.filter(
+        (i) =>
+          matches[i.id]?.status === "matched" &&
+          matches[i.id]?.confidence?.level !== "high" &&
+          !matches[i.id]?.decision
+      );
+    } else if (summaryFilter === "unavailable") {
+      list = list.filter((i) => {
+        const m = matches[i.id];
+        return (
+          m?.status === "not_found" ||
+          m?.status === "error" ||
+          m?.decision === "rejected" ||
+          (m?.status === "matched" && !m.bestMatch?.downloadable)
+        );
+      });
+    } else if (summaryFilter === "downloaded") {
+      list = list.filter((i) => {
+        const url = matches[i.id]?.bestMatch?.downloadUrl;
+        return Boolean(url && downloadedUrls.has(url));
+      });
+    }
+
+    if (sortBy === "title") list.sort((a, b) => a.title.localeCompare(b.title));
+    else if (sortBy === "artist") list.sort((a, b) => a.artist.localeCompare(b.artist));
+    else if (sortBy === "confidence") {
+      list.sort(
+        (a, b) =>
+          (matches[b.id]?.confidence?.score ?? -1) -
+          (matches[a.id]?.confidence?.score ?? -1)
+      );
+    } else if (sortBy === "availability") {
+      list.sort(
+        (a, b) =>
+          Number(Boolean(matches[b.id]?.bestMatch?.downloadable)) -
+          Number(Boolean(matches[a.id]?.bestMatch?.downloadable))
+      );
+    }
+
+    return list;
+  }, [items, matches, summaryFilter, sortBy, downloadedUrls]);
+
+  const totalPages = Math.max(1, Math.ceil(visibleItems.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginatedItems = visibleItems.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-8">
       <div className="space-y-1">
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
           Import Playlist
         </h1>
         <p className="text-sm text-[var(--text-secondary)]">
-          Paste a Spotify URL as a reference, import track metadata via CSV or text list,
-          and match recordings across independent catalogs.
+          Bring your favorite music into SONORA. Paste a link, import CSV/M3U files, match
+          independent sources, and download authorized tracks.
         </p>
       </div>
 
-      {/* Step 1: Spotify URL Reference Input */}
+      {/* Step 1: Spotify Link Reference Input */}
       <section className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4">
         <div className="flex items-center gap-2">
           <Link2 className="h-4 w-4 text-[var(--accent)]" />
           <h2 className="text-sm font-semibold text-white">
-            1. Paste Spotify Link (Reference Only)
+            1. Paste Playlist Link (Reference Only)
           </h2>
         </div>
 
         <form onSubmit={handleValidateUrl} className="flex flex-col sm:flex-row gap-2.5">
-          <div className="relative flex-1">
-            <input
-              type="text"
-              value={urlInput}
-              onChange={(e) => {
-                setUrlInput(e.target.value);
-                setUrlError(null);
-              }}
-              placeholder="https://open.spotify.com/playlist/PLAYLIST_ID"
-              className="w-full rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-4 py-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--accent)]"
-            />
-          </div>
+          <input
+            type="text"
+            value={urlInput}
+            onChange={(e) => {
+              setUrlInput(e.target.value);
+              setUrlError(null);
+            }}
+            placeholder="https://open.spotify.com/playlist/PLAYLIST_ID"
+            className="flex-1 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-4 py-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--accent)]"
+          />
           <div className="flex gap-2 shrink-0">
             <button
               type="button"
@@ -421,8 +596,8 @@ export default function ImportPlaylistPage() {
         </form>
 
         <p className="text-[11px] text-[var(--text-muted)]">
-          Supports playlist, track, and album links. SONORA never connects to Spotify APIs,
-          OAuth, or protected audio streams.
+          Recognizes Spotify playlist, track, and album links locally. No Spotify API,
+          OAuth, scraping, or stream extraction is used.
         </p>
 
         {urlError && (
@@ -437,34 +612,34 @@ export default function ImportPlaylistPage() {
             <Info className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
             <div className="space-y-1">
               <p className="font-semibold text-amber-100">
-                Reference detected: {parsedLink.type} ID{" "}
+                Detected {parsedLink.type} ID:{" "}
                 <code className="text-white">{parsedLink.id}</code>
               </p>
               <p>
-                Playlist information could not be retrieved automatically. Import a CSV file
-                or paste your track list.
+                Playlist information could not be retrieved automatically. Import a CSV/M3U
+                file or paste your track list below.
               </p>
             </div>
           </div>
         )}
       </section>
 
-      {/* Step 2: Compliant Metadata Import (CSV / Paste Track List) */}
+      {/* Step 2: Compliant Metadata Import (CSV / M3U / Paste) */}
       <section className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-white">2. Import Track Metadata</h2>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setImportMethod("csv")}
+              onClick={() => setImportMethod("file")}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                importMethod === "csv"
+                importMethod === "file"
                   ? "bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/30"
                   : "bg-[var(--bg-primary)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:text-white"
               }`}
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
-              CSV File
+              CSV / M3U File
             </button>
             <button
               type="button"
@@ -481,26 +656,26 @@ export default function ImportPlaylistPage() {
           </div>
         </div>
 
-        {importMethod === "csv" ? (
+        {importMethod === "file" ? (
           <div
-            onClick={() => csvInputRef.current?.click()}
+            onClick={() => fileInputRef.current?.click()}
             className="rounded-xl border-2 border-dashed border-[var(--border-strong)] bg-[var(--bg-primary)]/40 hover:border-[var(--accent)]/60 p-6 text-center cursor-pointer transition-colors"
           >
             <input
-              ref={csvInputRef}
+              ref={fileInputRef}
               type="file"
-              accept=".csv,text/csv"
+              accept=".csv,.m3u,.m3u8,text/csv,audio/x-mpegurl"
               className="hidden"
               onChange={(e) => {
-                handleCsvUpload(e.target.files);
+                handleFileUpload(e.target.files);
                 e.target.value = "";
               }}
             />
             <Upload className="h-6 w-6 text-[var(--accent)] mx-auto mb-2" />
-            <p className="text-sm font-medium text-white">Upload playlist CSV file</p>
+            <p className="text-sm font-medium text-white">Upload CSV or M3U playlist file</p>
             <p className="text-xs text-[var(--text-secondary)] mt-1">
-              Works with Exportify/Spotify CSV exports or any spreadsheet with Title and
-              Artist columns.
+              Supports Exportify/Spotify CSV exports, SONORA CSV backups, and `.m3u` /
+              `.m3u8` files.
             </p>
           </div>
         ) : (
@@ -510,7 +685,7 @@ export default function ImportPlaylistPage() {
               value={pastedText}
               onChange={(e) => setPastedText(e.target.value)}
               placeholder={`Paste one song per line:\nArtist - Song Title\n1. Radiohead - Daydreaming\nTrack Name by Artist Name`}
-              className="w-full rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-4 py-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--accent)] font-mono text-xs"
+              className="w-full rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-4 py-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--accent)] font-mono"
             />
             <div className="flex justify-end">
               <button
@@ -527,10 +702,10 @@ export default function ImportPlaylistPage() {
         )}
       </section>
 
-      {/* Step 3 & 4: Imported Playlist View & Independent Matching Engine */}
+      {/* Step 3 & 4: Imported Playlist View, Matching Engine & Batch Download */}
       {items.length > 0 && (
         <section className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-5">
-          {/* Header & Metadata */}
+          {/* Header */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex items-center gap-4 min-w-0 flex-1">
               <Artwork src={playlistCover || undefined} alt={playlistTitle} size="lg" />
@@ -543,7 +718,7 @@ export default function ImportPlaylistPage() {
                   aria-label="Playlist title"
                 />
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
-                  <span>{items.length} tracks imported</span>
+                  <span>{items.length} total tracks</span>
                   <input
                     type="url"
                     value={playlistCover}
@@ -572,12 +747,19 @@ export default function ImportPlaylistPage() {
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-contrast)] hover:bg-[var(--accent-hover)]"
                 >
                   <Search className="h-3.5 w-3.5" />
-                  Match All Independent Sources
+                  Match All Sources
                 </button>
               )}
               <button
+                onClick={() => setShowAddForm((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--bg-hover)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Track
+              </button>
+              <button
                 onClick={handleSaveAsPlaylist}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] px-4 py-2 text-xs font-medium text-white hover:bg-[var(--bg-hover)]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--bg-hover)]"
               >
                 <Save className="h-3.5 w-3.5" />
                 Save Playlist
@@ -585,10 +767,47 @@ export default function ImportPlaylistPage() {
             </div>
           </div>
 
-          {/* Summary Metrics */}
+          {/* Add Missing Track Form */}
+          {showAddForm && (
+            <form
+              onSubmit={handleAddMissingTrack}
+              className="rounded-xl bg-[var(--bg-primary)]/60 border border-[var(--border-strong)] p-3.5 flex flex-col sm:flex-row gap-2"
+            >
+              <input
+                type="text"
+                value={addTitle}
+                onChange={(e) => setAddTitle(e.target.value)}
+                placeholder="Song title *"
+                required
+                className="flex-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] px-3 py-2 text-xs text-white focus:outline-none focus:border-[var(--accent)]"
+              />
+              <input
+                type="text"
+                value={addArtist}
+                onChange={(e) => setAddArtist(e.target.value)}
+                placeholder="Artist"
+                className="flex-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] px-3 py-2 text-xs text-white focus:outline-none focus:border-[var(--accent)]"
+              />
+              <input
+                type="text"
+                value={addAlbum}
+                onChange={(e) => setAddAlbum(e.target.value)}
+                placeholder="Album"
+                className="flex-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] px-3 py-2 text-xs text-white focus:outline-none focus:border-[var(--accent)]"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-contrast)] shrink-0"
+              >
+                Add
+              </button>
+            </form>
+          )}
+
+          {/* Summary KPI Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
             <div className="rounded-xl bg-[var(--bg-primary)]/60 border border-[var(--border-subtle)] p-3">
-              <p className="text-[11px] text-[var(--text-secondary)]">Imported</p>
+              <p className="text-[11px] text-[var(--text-secondary)]">Total Tracks</p>
               <p className="text-lg font-bold text-white tabular-nums">{items.length}</p>
             </div>
             <div className="rounded-xl bg-[var(--bg-primary)]/60 border border-[var(--border-subtle)] p-3">
@@ -596,43 +815,93 @@ export default function ImportPlaylistPage() {
               <p className="text-lg font-bold text-emerald-400 tabular-nums">{matchedCount}</p>
             </div>
             <div className="rounded-xl bg-[var(--bg-primary)]/60 border border-[var(--border-subtle)] p-3">
-              <p className="text-[11px] text-[var(--text-secondary)]">Downloadable</p>
+              <p className="text-[11px] text-[var(--text-secondary)]">Authorized Downloads</p>
               <p className="text-lg font-bold text-[var(--accent)] tabular-nums">
                 {downloadableCount}
               </p>
             </div>
             <div className="rounded-xl bg-[var(--bg-primary)]/60 border border-[var(--border-subtle)] p-3">
-              <p className="text-[11px] text-[var(--text-secondary)]">Not Found</p>
-              <p className="text-lg font-bold text-zinc-300 tabular-nums">{notFoundCount}</p>
-            </div>
-            <div className="rounded-xl bg-[var(--bg-primary)]/60 border border-[var(--border-subtle)] p-3 col-span-2 sm:col-span-1">
               <p className="text-[11px] text-[var(--text-secondary)]">Manual Review</p>
               <p className="text-lg font-bold text-amber-400 tabular-nums">
                 {manualReviewCount}
               </p>
             </div>
+            <div className="rounded-xl bg-[var(--bg-primary)]/60 border border-[var(--border-subtle)] p-3 col-span-2 sm:col-span-1">
+              <p className="text-[11px] text-[var(--text-secondary)]">Unavailable</p>
+              <p className="text-lg font-bold text-zinc-400 tabular-nums">
+                {unavailableCount}
+              </p>
+            </div>
           </div>
 
-          {/* Track Table */}
+          {/* Filters & Sort */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: "All Tracks" },
+                  { id: "downloadable", label: "Download Available" },
+                  { id: "review", label: "Manual Review" },
+                  { id: "unavailable", label: "Unavailable" },
+                  { id: "downloaded", label: "Downloaded" },
+                ] as Array<{ id: SummaryFilter; label: string }>
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => {
+                    setSummaryFilter(f.id);
+                    setPage(1);
+                  }}
+                  className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    summaryFilter === f.id
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/30"
+                      : "bg-[var(--bg-primary)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:text-white"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortOption)}
+              className="rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[var(--accent)]"
+              aria-label="Sort imported tracks"
+            >
+              <option value="order">Sort: Import Order</option>
+              <option value="title">Sort: Track Title</option>
+              <option value="artist">Sort: Artist</option>
+              <option value="confidence">Sort: Matching Confidence</option>
+              <option value="availability">Sort: Download Availability</option>
+            </select>
+          </div>
+
+          {/* Track List Table */}
           <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)]">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-[var(--bg-primary)]/60 border-b border-[var(--border-subtle)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   <th className="py-2.5 pl-4 pr-2 w-8"></th>
                   <th className="py-2.5 px-3">Imported Track (Editable)</th>
-                  <th className="py-2.5 px-3">Independent Match</th>
+                  <th className="py-2.5 px-3">Match & Availability</th>
                   <th className="py-2.5 pl-2 pr-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
-                {items.map((item) => {
+                {paginatedItems.map((item) => {
                   const m = matches[item.id];
+                  const availability = getDownloadAvailability(m?.bestMatch);
                   const canDownload = Boolean(
                     m?.bestMatch?.downloadable &&
                       m.bestMatch.downloadUrl &&
                       m.decision !== "rejected"
                   );
                   const isQueued = queuedIds.includes(item.id);
+                  const isDownloaded = Boolean(
+                    m?.bestMatch?.downloadUrl &&
+                      downloadedUrls.has(m.bestMatch.downloadUrl)
+                  );
 
                   return (
                     <tr key={item.id} className="hover:bg-[var(--bg-hover)]/40">
@@ -643,7 +912,7 @@ export default function ImportPlaylistPage() {
                           checked={isQueued}
                           onChange={() => handleToggleQueue(item.id)}
                           className="accent-[var(--accent)] mt-1 disabled:opacity-30"
-                          aria-label={`Queue ${item.title} for authorized download`}
+                          aria-label={`Select ${item.title}`}
                         />
                       </td>
                       <td className="py-3 px-3 align-top">
@@ -676,18 +945,18 @@ export default function ImportPlaylistPage() {
                           </div>
                         </div>
                       </td>
-                      <td className="py-3 px-3 align-top min-w-[220px]">
+                      <td className="py-3 px-3 align-top min-w-[240px]">
                         {!m || m.status === "idle" ? (
-                          <span className="text-xs text-[var(--text-muted)]">Not matched yet</span>
+                          <span className="text-xs text-[var(--text-muted)]">Waiting</span>
                         ) : m.status === "searching" ? (
                           <span className="inline-flex items-center gap-1.5 text-xs text-sky-400">
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            Searching catalogs...
+                            Matching...
                           </span>
                         ) : m.status === "skipped" ? (
                           <span className="text-xs text-zinc-500">Skipped</span>
                         ) : m.status === "not_found" ? (
-                          <span className="text-xs text-zinc-400">No match found</span>
+                          <span className="text-xs text-zinc-400">No Match • Unavailable</span>
                         ) : m.status === "error" ? (
                           <span className="text-xs text-rose-400">
                             Failed: {m.error || "Network error"}
@@ -696,7 +965,7 @@ export default function ImportPlaylistPage() {
                           m.bestMatch && (
                             <div className="space-y-1">
                               <div className="flex items-center gap-2">
-                                <span className="text-xs font-medium text-white truncate max-w-[210px]">
+                                <span className="text-xs font-medium text-white truncate max-w-[220px]">
                                   {m.bestMatch.title} — {m.bestMatch.artist}
                                 </span>
                                 {m.bestMatch.externalUrl && (
@@ -717,18 +986,25 @@ export default function ImportPlaylistPage() {
                                       CONFIDENCE_STYLES[m.confidence.level]
                                     }`}
                                   >
-                                    {m.confidence.score}% {m.confidence.level}
+                                    {m.confidence.label} ({m.confidence.score}%)
                                   </span>
                                 )}
                                 <span className="text-[10px] text-[var(--text-secondary)]">
                                   {m.bestMatch.providerLabel}
                                 </span>
-                                <span className="text-[10px] text-[var(--text-muted)]">
-                                  •{" "}
-                                  {m.bestMatch.downloadable
-                                    ? `Downloadable (${m.bestMatch.downloadFormat || "MP3"})`
-                                    : "Metadata Only"}
+                                <span
+                                  className={`text-[10px] font-medium ${AVAILABILITY_STYLES[availability]}`}
+                                >
+                                  • {availability}
+                                  {m.bestMatch.downloadFormat
+                                    ? ` (${m.bestMatch.downloadFormat})`
+                                    : ""}
                                 </span>
+                                {isDownloaded && (
+                                  <span className="text-[10px] font-semibold text-emerald-400">
+                                    • Downloaded
+                                  </span>
+                                )}
                                 {m.decision && (
                                   <span
                                     className={`text-[10px] font-semibold ${
@@ -741,12 +1017,32 @@ export default function ImportPlaylistPage() {
                                   </span>
                                 )}
                               </div>
+                              {m.confidence?.variantWarning && (
+                                <p className="inline-flex items-center gap-1 text-[10px] text-amber-300">
+                                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                                  {m.confidence.variantWarning}
+                                </p>
+                              )}
                             </div>
                           )
                         )}
                       </td>
                       <td className="py-3 pl-2 pr-4 align-top">
-                        <div className="flex items-center justify-end gap-1">
+                        <div className="flex items-center justify-end gap-0.5">
+                          <button
+                            onClick={() => moveImportedItem(item.id, -1)}
+                            title="Move up"
+                            className="p-1.5 rounded-lg text-zinc-500 hover:text-white hover:bg-[var(--bg-elevated)] hidden sm:inline-flex"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            onClick={() => moveImportedItem(item.id, 1)}
+                            title="Move down"
+                            className="p-1.5 rounded-lg text-zinc-500 hover:text-white hover:bg-[var(--bg-elevated)] hidden sm:inline-flex"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
                           {m?.status === "matched" && (
                             <>
                               <button
@@ -777,7 +1073,7 @@ export default function ImportPlaylistPage() {
                           )}
                           <button
                             onClick={() => matchSingleTrack(item)}
-                            title="Search / Retry match"
+                            title="Retry match"
                             className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-[var(--bg-elevated)]"
                           >
                             <RefreshCw className="h-3.5 w-3.5" />
@@ -810,40 +1106,73 @@ export default function ImportPlaylistPage() {
             </table>
           </div>
 
-          {/* Step 5: Download Queue Bar */}
-          {queuedIds.length > 0 && (
-            <div className="rounded-xl bg-[var(--bg-primary)]/70 border border-[var(--accent)]/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs">
-                <p className="font-semibold text-white">
-                  {queuedIds.length} verified downloadable{" "}
-                  {queuedIds.length === 1 ? "track" : "tracks"} selected
-                </p>
-                <p className="text-[var(--text-secondary)]">
-                  Downloads will be tracked with live progress in your Downloads page.
-                </p>
-              </div>
+          {/* Pagination */}
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between text-xs pt-1">
+              <span className="text-[var(--text-secondary)]">
+                Page {safePage} of {totalPages} ({visibleItems.length} shown)
+              </span>
               <div className="flex items-center gap-2">
-                <Link
-                  href="/downloads"
-                  className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--bg-hover)]"
-                >
-                  Open Downloads ({downloads.length})
-                </Link>
                 <button
-                  onClick={handleDownloadQueue}
-                  disabled={downloadingQueue}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-contrast)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage <= 1}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-3 py-1.5 text-white disabled:opacity-40"
                 >
-                  {downloadingQueue ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Download className="h-3.5 w-3.5" />
-                  )}
-                  Download Selected
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  Prev
+                </button>
+                <button
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-3 py-1.5 text-white disabled:opacity-40"
+                >
+                  Next
+                  <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
           )}
+
+          {/* Bottom Batch Download Action Bar */}
+          <div className="rounded-xl bg-[var(--bg-primary)]/70 border border-[var(--border-strong)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs">
+              <p className="font-semibold text-white">
+                {queuedIds.length} selected • {downloadableCount} authorized downloads
+                available
+              </p>
+              <p className="text-[var(--text-secondary)]">
+                Only tracks with verified download permission are included.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                href="/downloads"
+                className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--bg-hover)]"
+              >
+                Downloads ({downloads.length})
+              </Link>
+              <button
+                onClick={handleDownloadEntirePlaylist}
+                disabled={downloadingQueue || downloadableCount === 0}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--accent)]/40 px-4 py-2 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)] disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Download Entire Playlist
+              </button>
+              <button
+                onClick={() => runDownloadForIds(queuedIds)}
+                disabled={downloadingQueue || queuedIds.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-contrast)] hover:bg-[var(--accent-hover)] disabled:opacity-40"
+              >
+                {downloadingQueue ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                Download Selected
+              </button>
+            </div>
+          </div>
         </section>
       )}
     </div>
