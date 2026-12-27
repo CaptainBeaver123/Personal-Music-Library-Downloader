@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+:root {
+  --bg-primary: #101114;
+  --bg-secondary: #191b20;
+  --bg-elevated: #22252c;
+  --bg-hover: #282b34;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #ffffff;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --accent: #1db954;
+  --accent-hover: #1ed760;
+  --accent-soft: rgba(29, 185, 84, 0.14);
+  --accent-contrast: #0b0d0c;
+}
+
+[data-theme="midnight"] {
+  --bg-primary: #090a0d;
+  --bg-secondary: #111318;
+  --bg-elevated: #181b22;
+  --bg-hover: #20242e;
+}
+
+[data-accent="coral"] {
+  --accent: #fa2d48;
+  --accent-hover: #ff4760;
+  --accent-soft: rgba(250, 45, 72, 0.15);
+  --accent-contrast: #ffffff;
+}
+
+[data-accent="blue"] {
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.15);
+  --accent-contrast: #ffffff;
+}
+
+[data-accent="amber"] {
+  --accent: #f59e0b;
+  --accent-hover: #fbbf24;
+  --accent-soft: rgba(245, 158, 11, 0.15);
+  --accent-contrast: #101114;
+}
+
+@theme inline {
+  --color-background: var(--bg-primary);
+  --color-surface: var(--bg-secondary);
+  --color-elevated: var(--bg-elevated);
+  --color-accent: var(--accent);
+  --color-foreground: var(--text-primary);
+  --color-muted: var(--text-secondary);
+  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  overflow-x: hidden;
+}
+
+body {
+  font-family: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Subtle custom dark scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
