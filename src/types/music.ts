@@ -100,6 +100,7 @@ export interface DiscoveryTrack {
   downloadable: boolean;
   downloadUrl?: string;
   downloadFormat?: AudioFormat;
+  fileSizeBytes?: number;
   audioNote: string;
 }
 

@@ -48,13 +48,25 @@ import type {
 } from "@/types/music";
 
 type MatchStatus = "idle" | "searching" | "matched" | "not_found" | "skipped" | "error";
-type SummaryFilter = "all" | "downloadable" | "review" | "unavailable" | "downloaded";
+type SummaryFilter =
+  | "all"
+  | "downloadable"
+  | "streaming"
+  | "metadata"
+  | "nomatch"
+  | "review";
 type SortOption = "order" | "title" | "artist" | "confidence" | "availability";
+
+interface RankedCandidate {
+  candidate: DiscoveryTrack;
+  confidence: MatchConfidence;
+}
 
 interface TrackMatchState {
   status: MatchStatus;
   bestMatch?: DiscoveryTrack;
   confidence?: MatchConfidence;
+  candidates?: RankedCandidate[];
   decision?: "confirmed" | "rejected";
   error?: string;
 }
@@ -316,6 +328,7 @@ export default function ImportPlaylistPage() {
         status: "matched",
         bestMatch: top.candidate,
         confidence: top.confidence,
+        candidates: ranked.slice(0, 3),
         decision:
           top.confidence.level === "high" && !top.confidence.variantWarning
             ? "confirmed"
@@ -492,6 +505,21 @@ export default function ImportPlaylistPage() {
         (i) =>
           matches[i.id]?.bestMatch?.downloadable && matches[i.id]?.decision !== "rejected"
       );
+    } else if (summaryFilter === "streaming") {
+      list = list.filter(
+        (i) => getDownloadAvailability(matches[i.id]?.bestMatch) === "Streaming Only"
+      );
+    } else if (summaryFilter === "metadata") {
+      list = list.filter(
+        (i) => getDownloadAvailability(matches[i.id]?.bestMatch) === "Metadata Only"
+      );
+    } else if (summaryFilter === "nomatch") {
+      list = list.filter(
+        (i) =>
+          matches[i.id]?.status === "not_found" ||
+          matches[i.id]?.status === "error" ||
+          matches[i.id]?.decision === "rejected"
+      );
     } else if (summaryFilter === "review") {
       list = list.filter(
         (i) =>
@@ -499,21 +527,6 @@ export default function ImportPlaylistPage() {
           matches[i.id]?.confidence?.level !== "high" &&
           !matches[i.id]?.decision
       );
-    } else if (summaryFilter === "unavailable") {
-      list = list.filter((i) => {
-        const m = matches[i.id];
-        return (
-          m?.status === "not_found" ||
-          m?.status === "error" ||
-          m?.decision === "rejected" ||
-          (m?.status === "matched" && !m.bestMatch?.downloadable)
-        );
-      });
-    } else if (summaryFilter === "downloaded") {
-      list = list.filter((i) => {
-        const url = matches[i.id]?.bestMatch?.downloadUrl;
-        return Boolean(url && downloadedUrls.has(url));
-      });
     }
 
     if (sortBy === "title") list.sort((a, b) => a.title.localeCompare(b.title));
@@ -1154,10 +1167,10 @@ export default function ImportPlaylistPage() {
               <button
                 onClick={handleDownloadEntirePlaylist}
                 disabled={downloadingQueue || downloadableCount === 0}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--accent)]/40 px-4 py-2 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)] disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-contrast)] hover:bg-[var(--accent-hover)] disabled:opacity-40"
               >
                 <Download className="h-3.5 w-3.5" />
-                Download Entire Playlist
+                Download All Available
               </button>
               <button
                 onClick={() => runDownloadForIds(queuedIds)}
