@@ -19,15 +19,27 @@ function escapeCsvCell(value: string): string {
 }
 
 export function exportPlaylistToCsv(playlist: Playlist, tracks: Track[]): void {
-  const header = ["Title", "Artist", "Album", "Duration (ms)", "Spotify URL", "Source", "Notes"];
+  const header = [
+    "Title",
+    "Artist",
+    "Album",
+    "Release Year",
+    "Duration (ms)",
+    "Source",
+    "License",
+    "External URL",
+    "Notes",
+  ];
   const rows = tracks.map((t) =>
     [
       escapeCsvCell(t.title),
       escapeCsvCell(t.artist),
       escapeCsvCell(t.album),
+      escapeCsvCell(t.releaseYear || ""),
       String(t.durationMs || 0),
-      escapeCsvCell(t.spotifyUrl || ""),
       escapeCsvCell(t.source),
+      escapeCsvCell(t.license || ""),
+      escapeCsvCell(t.externalUrl || ""),
       escapeCsvCell(t.notes || ""),
     ].join(",")
   );
@@ -43,17 +55,18 @@ export function exportPlaylistToJson(playlist: Playlist, tracks: Track[]): void 
       id: playlist.id,
       name: playlist.name,
       description: playlist.description,
-      source: playlist.source,
-      spotifyUrl: playlist.spotifyUrl ?? null,
+      referenceUrl: playlist.referenceUrl ?? null,
     },
     tracks: tracks.map((t) => ({
       title: t.title,
       artist: t.artist,
       album: t.album,
+      releaseYear: t.releaseYear ?? null,
       durationMs: t.durationMs,
-      spotifyUrl: t.spotifyUrl ?? null,
-      notes: t.notes || "",
       source: t.source,
+      license: t.license ?? null,
+      externalUrl: t.externalUrl ?? null,
+      notes: t.notes || "",
       dateAdded: new Date(t.dateAdded).toISOString(),
     })),
   };
@@ -82,8 +95,10 @@ export function exportPlaylistToM3u(
         );
     if (localMatch) {
       lines.push(localMatch.fileName);
-    } else if (track.spotifyUrl) {
-      lines.push(track.spotifyUrl);
+    } else if (track.downloadUrl && track.downloadable) {
+      lines.push(track.downloadUrl);
+    } else if (track.externalUrl) {
+      lines.push(track.externalUrl);
     } else {
       lines.push(`${sanitizeFileName(`${track.artist} - ${track.title}`)}.mp3`);
     }
@@ -101,7 +116,7 @@ export function exportFullLibraryBackup(
   folders: Folder[]
 ): void {
   const payload = {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     app: "SONORA",
     tracks,

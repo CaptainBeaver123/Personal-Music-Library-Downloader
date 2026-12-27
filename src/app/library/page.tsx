@@ -14,6 +14,7 @@ import {
   Music2,
   Folder as FolderIcon,
   Check,
+  Pencil,
 } from "lucide-react";
 import { useSonora } from "@/components/SonoraProvider";
 import { Artwork } from "@/components/Artwork";
@@ -29,6 +30,7 @@ export default function LibraryPage() {
     folders,
     settings,
     addTrack,
+    updateTrack,
     toggleFavorite,
     updateTrackNotes,
     toggleTrackFolder,
@@ -48,6 +50,14 @@ export default function LibraryPage() {
   const [playlistTarget, setPlaylistTarget] = useState<{ id: string; title: string } | null>(
     null
   );
+
+  // Edit metadata & album artwork modal state
+  const [editingTrack, setEditingTrack] = useState<Track | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editArtist, setEditArtist] = useState("");
+  const [editAlbum, setEditAlbum] = useState("");
+  const [editYear, setEditYear] = useState("");
+  const [editArt, setEditArt] = useState("");
 
   const [showAddTrack, setShowAddTrack] = useState(false);
   const [manualTitle, setManualTitle] = useState("");
@@ -80,10 +90,34 @@ export default function LibraryPage() {
     list.sort((a, b) => {
       if (sortBy === "title") return a.title.localeCompare(b.title);
       if (sortBy === "artist") return a.artist.localeCompare(b.artist);
+      if (sortBy === "album") return a.album.localeCompare(b.album);
       return b.dateAdded - a.dateAdded;
     });
     return list;
   }, [tracks, tab, searchQuery, sortBy]);
+
+  function openEditMetadata(track: Track) {
+    setEditingTrack(track);
+    setEditTitle(track.title);
+    setEditArtist(track.artist);
+    setEditAlbum(track.album);
+    setEditYear(track.releaseYear || "");
+    setEditArt(track.albumArt || "");
+  }
+
+  async function saveEditMetadata(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingTrack || !editTitle.trim() || !editArtist.trim()) return;
+    await updateTrack(editingTrack.id, {
+      title: editTitle.trim(),
+      artist: editArtist.trim(),
+      album: editAlbum.trim() || "Single",
+      releaseYear: editYear.trim() || undefined,
+      albumArt: editArt.trim() || undefined,
+    });
+    setEditingTrack(null);
+    toast("Track metadata updated.", "success");
+  }
 
   async function handleAddManualTrack(e: React.FormEvent) {
     e.preventDefault();
@@ -99,6 +133,7 @@ export default function LibraryPage() {
       folderIds: tab !== "all" && tab !== "favorites" ? [tab] : [],
       dateAdded: Date.now(),
       source: "manual",
+      license: "Local Entry",
     };
     await addTrack(track);
     setManualTitle("");
@@ -118,17 +153,6 @@ export default function LibraryPage() {
     toast(`Created collection "${created.name}".`, "success");
   }
 
-  function startNoteEdit(track: Track) {
-    setEditingNoteId(track.id);
-    setNoteDraft(track.notes || "");
-  }
-
-  async function saveNote(trackId: string) {
-    await updateTrackNotes(trackId, noteDraft);
-    setEditingNoteId(null);
-    toast("Note saved.", "success");
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -137,8 +161,8 @@ export default function LibraryPage() {
             My Library
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Organize favorites, custom collections, personal notes, and saved metadata — all
-            stored locally in IndexedDB.
+            Organize favorites, custom collections, editable metadata, artwork, and notes in
+            local IndexedDB.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -338,6 +362,7 @@ export default function LibraryPage() {
             <option value="dateAdded">Date Added</option>
             <option value="title">Title (A–Z)</option>
             <option value="artist">Artist (A–Z)</option>
+            <option value="album">Album (A–Z)</option>
           </select>
         </div>
       </div>
@@ -348,7 +373,7 @@ export default function LibraryPage() {
           <Music2 className="h-8 w-8 text-zinc-500 mx-auto mb-3" />
           <p className="text-sm font-medium text-white">No songs match this view</p>
           <p className="text-xs text-[var(--text-secondary)] mt-1 mb-4">
-            Save tracks from Spotify search, add one manually, or try sample tracks.
+            Save tracks from Search Music, add one manually, or try sample entries.
           </p>
           {tracks.length === 0 && (
             <button
@@ -400,10 +425,12 @@ export default function LibraryPage() {
                     </div>
                     <p className="text-xs text-[var(--text-secondary)] truncate">
                       {track.artist} • {track.album}
+                      {track.releaseYear ? ` (${track.releaseYear})` : ""}
                     </p>
                     <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
                       Added {formatDate(track.dateAdded)}
                       {track.durationMs > 0 ? ` • ${formatDuration(track.durationMs)}` : ""}
+                      {track.license ? ` • ${track.license}` : ""}
                     </p>
                   </div>
 
@@ -424,9 +451,23 @@ export default function LibraryPage() {
                     </button>
 
                     <button
-                      onClick={() =>
-                        isEditingNote ? setEditingNoteId(null) : startNoteEdit(track)
-                      }
+                      onClick={() => openEditMetadata(track)}
+                      className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-[var(--bg-hover)] transition-colors"
+                      title="Edit metadata & artwork"
+                      aria-label="Edit metadata"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        if (isEditingNote) {
+                          setEditingNoteId(null);
+                        } else {
+                          setEditingNoteId(track.id);
+                          setNoteDraft(track.notes || "");
+                        }
+                      }}
                       className={`p-2 rounded-lg transition-colors ${
                         track.notes || isEditingNote
                           ? "text-amber-400 hover:bg-amber-500/10"
@@ -469,14 +510,14 @@ export default function LibraryPage() {
                       <ListPlus className="h-4 w-4" />
                     </button>
 
-                    {track.spotifyUrl && (
+                    {track.externalUrl && (
                       <a
-                        href={track.spotifyUrl}
+                        href={track.externalUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="p-2 rounded-lg text-zinc-400 hover:text-[var(--accent)] hover:bg-[var(--bg-hover)] transition-colors hidden sm:flex"
-                        title="Open in Spotify"
-                        aria-label="Open in Spotify"
+                        title="Open source page"
+                        aria-label="Open source page"
                       >
                         <ExternalLink className="h-4 w-4" />
                       </a>
@@ -496,27 +537,29 @@ export default function LibraryPage() {
                   </div>
                 </div>
 
-                {/* Inline Personal Note Preview */}
                 {!isEditingNote && track.notes && (
                   <p className="text-xs text-zinc-300 bg-[var(--bg-primary)]/60 border border-[var(--border-subtle)] rounded-xl px-3 py-2">
                     {track.notes}
                   </p>
                 )}
 
-                {/* Note Editor */}
                 {isEditingNote && (
                   <div className="flex flex-col sm:flex-row gap-2 pt-1">
                     <input
                       type="text"
                       value={noteDraft}
                       onChange={(e) => setNoteDraft(e.target.value)}
-                      placeholder="Add a personal note (mood, memory, BPM, context)..."
+                      placeholder="Add a personal note..."
                       className="flex-1 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-strong)] px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--accent)]"
                       autoFocus
                     />
                     <div className="flex gap-2">
                       <button
-                        onClick={() => saveNote(track.id)}
+                        onClick={async () => {
+                          await updateTrackNotes(track.id, noteDraft);
+                          setEditingNoteId(null);
+                          toast("Note saved.", "success");
+                        }}
                         className="rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-contrast)]"
                       >
                         Save
@@ -531,7 +574,6 @@ export default function LibraryPage() {
                   </div>
                 )}
 
-                {/* Folder Assignment Pills */}
                 {isFolderMenuOpen && folders.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border-subtle)]">
                     <span className="text-[11px] text-[var(--text-muted)]">Collections:</span>
@@ -557,6 +599,103 @@ export default function LibraryPage() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Edit Metadata & Artwork Modal */}
+      {editingTrack && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          onClick={() => setEditingTrack(null)}
+        >
+          <form
+            onSubmit={saveEditMetadata}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-strong)] p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-white">Edit Track Metadata</h2>
+              <button
+                type="button"
+                onClick={() => setEditingTrack(null)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-[var(--bg-hover)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs text-[var(--text-secondary)] mb-1">Title</label>
+                <input
+                  type="text"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  required
+                  className="w-full rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-3 py-2 text-sm text-white focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[var(--text-secondary)] mb-1">Artist</label>
+                <input
+                  type="text"
+                  value={editArtist}
+                  onChange={(e) => setEditArtist(e.target.value)}
+                  required
+                  className="w-full rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-3 py-2 text-sm text-white focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label className="block text-xs text-[var(--text-secondary)] mb-1">Album</label>
+                  <input
+                    type="text"
+                    value={editAlbum}
+                    onChange={(e) => setEditAlbum(e.target.value)}
+                    className="w-full rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-3 py-2 text-sm text-white focus:outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[var(--text-secondary)] mb-1">Year</label>
+                  <input
+                    type="text"
+                    value={editYear}
+                    onChange={(e) => setEditYear(e.target.value)}
+                    placeholder="2025"
+                    className="w-full rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-3 py-2 text-sm text-white focus:outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs text-[var(--text-secondary)] mb-1">
+                  Album Artwork URL (optional)
+                </label>
+                <input
+                  type="url"
+                  value={editArt}
+                  onChange={(e) => setEditArt(e.target.value)}
+                  placeholder="https://coverartarchive.org/..."
+                  className="w-full rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingTrack(null)}
+                className="rounded-xl px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-contrast)] hover:bg-[var(--accent-hover)]"
+              >
+                Save Changes
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

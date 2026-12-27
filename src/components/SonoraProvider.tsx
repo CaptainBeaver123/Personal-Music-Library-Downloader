@@ -10,22 +10,20 @@ import React, {
   useState,
 } from "react";
 import { db, DEFAULT_SETTINGS } from "@/lib/db";
-import {
-  clearStoredSession,
-  getStoredSession,
-  isSessionExpired,
-  saveStoredSession,
-  startSpotifyLogin,
-} from "@/lib/spotify";
 import { buildSampleData } from "@/lib/sample-data";
-import { createId } from "@/lib/format";
+import {
+  createId,
+  detectAudioFormat,
+  mimeForFormat,
+  parseArtistTitleFromFileName,
+} from "@/lib/format";
 import type {
   AppSettings,
+  AudioFormat,
+  DiscoveryTrack,
   Folder,
   LocalAudioFile,
   Playlist,
-  SpotifySession,
-  SpotifyTrackItem,
   Track,
 } from "@/types/music";
 import { CheckCircle2, AlertCircle, Info, X } from "lucide-react";
@@ -46,6 +44,18 @@ interface PlayerState {
   duration: number;
 }
 
+interface StartDownloadInput {
+  url: string;
+  fileName?: string;
+  title?: string;
+  artist?: string;
+  format?: AudioFormat;
+  sourceType?: "url" | "jamendo" | "archive";
+  sourceLabel?: string;
+  license?: string;
+  albumArt?: string;
+}
+
 interface SonoraContextValue {
   isReady: boolean;
   tracks: Track[];
@@ -53,13 +63,14 @@ interface SonoraContextValue {
   folders: Folder[];
   downloads: LocalAudioFile[];
   settings: AppSettings;
-  spotifySession: SpotifySession | null;
-  isSpotifyConnected: boolean;
-  isSpotifyExpired: boolean;
 
   // Track actions
   addTrack: (track: Track) => Promise<Track>;
-  addSpotifyTrack: (item: SpotifyTrackItem, opts?: { favorite?: boolean }) => Promise<Track>;
+  saveDiscoveryTrack: (
+    item: DiscoveryTrack,
+    opts?: { favorite?: boolean }
+  ) => Promise<Track>;
+  updateTrack: (trackId: string, partial: Partial<Track>) => Promise<void>;
   toggleFavorite: (trackId: string) => Promise<void>;
   updateTrackNotes: (trackId: string, notes: string) => Promise<void>;
   toggleTrackFolder: (trackId: string, folderId: string) => Promise<void>;
@@ -70,24 +81,26 @@ interface SonoraContextValue {
   deleteFolder: (folderId: string) => Promise<void>;
 
   // Playlist actions
-  createPlaylist: (name: string, description?: string) => Promise<Playlist>;
+  createPlaylist: (
+    name: string,
+    description?: string,
+    referenceUrl?: string
+  ) => Promise<Playlist>;
   savePlaylist: (playlist: Playlist) => Promise<void>;
   deletePlaylist: (playlistId: string) => Promise<void>;
   addTrackToPlaylist: (playlistId: string, trackId: string) => Promise<void>;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
   reorderPlaylistTracks: (playlistId: string, newTrackIds: string[]) => Promise<void>;
-  importSpotifyPlaylistBundle: (playlist: Playlist, newTracks: Track[]) => Promise<void>;
 
   // Download actions
   saveDownloadRecord: (file: LocalAudioFile) => Promise<void>;
+  startAuthorizedDownload: (input: StartDownloadInput) => Promise<LocalAudioFile | null>;
+  cancelDownload: (id: string) => void;
   deleteDownloadRecord: (id: string) => Promise<void>;
   refreshData: () => Promise<void>;
 
-  // Settings & Session
+  // Settings
   updateSettings: (partial: Partial<AppSettings>) => Promise<void>;
-  setSpotifySession: (session: SpotifySession | null) => void;
-  connectSpotify: () => Promise<void>;
-  disconnectSpotify: () => void;
   clearLibraryCache: () => Promise<void>;
   loadSampleLibrary: () => Promise<void>;
   restoreBackup: (payload: {
@@ -109,6 +122,28 @@ interface SonoraContextValue {
 
 const SonoraContext = createContext<SonoraContextValue | null>(null);
 
+function readAudioDuration(blob: Blob): Promise<number | undefined> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const audio = document.createElement("audio");
+    audio.preload = "metadata";
+    const cleanup = () => {
+      URL.revokeObjectURL(url);
+      audio.src = "";
+    };
+    audio.onloadedmetadata = () => {
+      const ms = Number.isFinite(audio.duration) ? Math.round(audio.duration * 1000) : undefined;
+      cleanup();
+      resolve(ms);
+    };
+    audio.onerror = () => {
+      cleanup();
+      resolve(undefined);
+    };
+    audio.src = url;
+  });
+}
+
 export function SonoraProvider({ children }: { children: React.ReactNode }) {
   const [isReady, setIsReady] = useState(false);
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -116,9 +151,9 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [downloads, setDownloads] = useState<LocalAudioFile[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [spotifySession, setSpotifySessionState] = useState<SpotifySession | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
+  const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [player, setPlayer] = useState<PlayerState>({
     file: null,
@@ -162,8 +197,6 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       await refreshData();
       if (!active) return;
-      const stored = getStoredSession();
-      setSpotifySessionState(stored);
       setIsReady(true);
     })();
     return () => {
@@ -171,45 +204,17 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshData]);
 
-  // Apply theme and accent attributes to <html>
   useEffect(() => {
     if (typeof document === "undefined") return;
     document.documentElement.setAttribute("data-theme", settings.theme);
     document.documentElement.setAttribute("data-accent", settings.accent);
   }, [settings.theme, settings.accent]);
 
-  // Clean up object URLs on unmount
   useEffect(() => {
     return () => {
-      if (player.objectUrl) {
-        URL.revokeObjectURL(player.objectUrl);
-      }
+      if (player.objectUrl) URL.revokeObjectURL(player.objectUrl);
     };
   }, [player.objectUrl]);
-
-  const setSpotifySession = useCallback((session: SpotifySession | null) => {
-    setSpotifySessionState(session);
-    if (session) saveStoredSession(session);
-    else clearStoredSession();
-  }, []);
-
-  const connectSpotify = useCallback(async () => {
-    try {
-      await startSpotifyLogin();
-    } catch (err) {
-      toast(
-        err instanceof Error ? err.message : "Could not start Spotify authorization.",
-        "error"
-      );
-      throw err;
-    }
-  }, [toast]);
-
-  const disconnectSpotify = useCallback(() => {
-    clearStoredSession();
-    setSpotifySessionState(null);
-    toast("Disconnected from Spotify.", "info");
-  }, [toast]);
 
   const addTrack = useCallback(async (track: Track) => {
     await db.putTrack(track);
@@ -220,9 +225,9 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
     return track;
   }, []);
 
-  const addSpotifyTrack = useCallback(
-    async (item: SpotifyTrackItem, opts?: { favorite?: boolean }) => {
-      const existing = tracks.find((t) => t.spotifyId === item.id);
+  const saveDiscoveryTrack = useCallback(
+    async (item: DiscoveryTrack, opts?: { favorite?: boolean }) => {
+      const existing = tracks.find((t) => t.id === item.id);
       if (existing) {
         if (opts?.favorite && !existing.isFavorite) {
           const updated: Track = { ...existing, isFavorite: true };
@@ -234,24 +239,38 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
       }
 
       const newTrack: Track = {
-        id: `sp_${item.id}`,
-        spotifyId: item.id,
-        title: item.name,
-        artist: item.artists.map((a) => a.name).join(", "),
-        album: item.album?.name ?? "Unknown Album",
-        albumArt: item.album?.images?.[0]?.url ?? item.album?.images?.[1]?.url,
-        durationMs: item.duration_ms || 0,
-        spotifyUrl: item.external_urls?.spotify,
+        id: item.id,
+        title: item.title,
+        artist: item.artist,
+        album: item.album,
+        albumArt: item.albumArt,
+        releaseYear: item.releaseYear,
+        durationMs: item.durationMs || 0,
+        externalUrl: item.externalUrl,
+        license: item.license,
+        downloadable: item.downloadable,
+        downloadUrl: item.downloadUrl,
         isFavorite: Boolean(opts?.favorite),
         notes: "",
         folderIds: [],
         dateAdded: Date.now(),
-        source: "spotify",
+        source: item.provider,
       };
 
       await db.putTrack(newTrack);
       setTracks((prev) => [newTrack, ...prev]);
       return newTrack;
+    },
+    [tracks]
+  );
+
+  const updateTrack = useCallback(
+    async (trackId: string, partial: Partial<Track>) => {
+      const target = tracks.find((t) => t.id === trackId);
+      if (!target) return;
+      const updated: Track = { ...target, ...partial, id: target.id };
+      await db.putTrack(updated);
+      setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
     },
     [tracks]
   );
@@ -269,13 +288,9 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
 
   const updateTrackNotes = useCallback(
     async (trackId: string, notes: string) => {
-      const target = tracks.find((t) => t.id === trackId);
-      if (!target) return;
-      const updated: Track = { ...target, notes };
-      await db.putTrack(updated);
-      setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
+      await updateTrack(trackId, { notes });
     },
-    [tracks]
+    [updateTrack]
   );
 
   const toggleTrackFolder = useCallback(
@@ -286,11 +301,9 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
       const nextFolders = hasFolder
         ? target.folderIds.filter((id) => id !== folderId)
         : [...target.folderIds, folderId];
-      const updated: Track = { ...target, folderIds: nextFolders };
-      await db.putTrack(updated);
-      setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
+      await updateTrack(trackId, { folderIds: nextFolders });
     },
-    [tracks]
+    [tracks, updateTrack]
   );
 
   const removeTrack = useCallback(
@@ -298,15 +311,13 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
       await db.deleteTrack(trackId);
       setTracks((prev) => prev.filter((t) => t.id !== trackId));
 
-      // Also remove reference from playlists
       const affected = playlists.filter((p) => p.trackIds.includes(trackId));
       for (const pl of affected) {
-        const updated: Playlist = {
+        await db.putPlaylist({
           ...pl,
           trackIds: pl.trackIds.filter((id) => id !== trackId),
           updatedAt: Date.now(),
-        };
-        await db.putPlaylist(updated);
+        });
       }
       if (affected.length > 0) {
         setPlaylists((prev) =>
@@ -339,11 +350,10 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
       setFolders((prev) => prev.filter((f) => f.id !== folderId));
       const affected = tracks.filter((t) => t.folderIds.includes(folderId));
       for (const track of affected) {
-        const updated: Track = {
+        await db.putTrack({
           ...track,
           folderIds: track.folderIds.filter((id) => id !== folderId),
-        };
-        await db.putTrack(updated);
+        });
       }
       if (affected.length > 0) {
         setTracks((prev) =>
@@ -358,21 +368,24 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
     [tracks]
   );
 
-  const createPlaylist = useCallback(async (name: string, description = "") => {
-    const now = Date.now();
-    const playlist: Playlist = {
-      id: createId("pl"),
-      name: name.trim(),
-      description: description.trim(),
-      source: "custom",
-      trackIds: [],
-      createdAt: now,
-      updatedAt: now,
-    };
-    await db.putPlaylist(playlist);
-    setPlaylists((prev) => [playlist, ...prev]);
-    return playlist;
-  }, []);
+  const createPlaylist = useCallback(
+    async (name: string, description = "", referenceUrl?: string) => {
+      const now = Date.now();
+      const playlist: Playlist = {
+        id: createId("pl"),
+        name: name.trim(),
+        description: description.trim(),
+        referenceUrl: referenceUrl?.trim() || undefined,
+        trackIds: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      await db.putPlaylist(playlist);
+      setPlaylists((prev) => [playlist, ...prev]);
+      return playlist;
+    },
+    []
+  );
 
   const savePlaylist = useCallback(async (playlist: Playlist) => {
     await db.putPlaylist(playlist);
@@ -437,40 +450,6 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
     [playlists]
   );
 
-  const importSpotifyPlaylistBundle = useCallback(
-    async (playlist: Playlist, newTracks: Track[]) => {
-      // Preserve existing user notes/favorites if tracks already exist
-      const existingMap = new Map(tracks.map((t) => [t.id, t]));
-      const mergedTracks: Track[] = newTracks.map((t) => {
-        const prev = existingMap.get(t.id);
-        return prev
-          ? {
-              ...t,
-              isFavorite: prev.isFavorite,
-              notes: prev.notes,
-              folderIds: prev.folderIds,
-              dateAdded: prev.dateAdded,
-            }
-          : t;
-      });
-
-      await db.putTracks(mergedTracks);
-      await db.putPlaylist(playlist);
-
-      const mergedTrackMap = new Map(tracks.map((t) => [t.id, t]));
-      for (const t of mergedTracks) {
-        mergedTrackMap.set(t.id, t);
-      }
-      setTracks(Array.from(mergedTrackMap.values()).sort((a, b) => b.dateAdded - a.dateAdded));
-      setPlaylists((prev) =>
-        [playlist, ...prev.filter((p) => p.id !== playlist.id)].sort(
-          (a, b) => b.updatedAt - a.updatedAt
-        )
-      );
-    },
-    [tracks]
-  );
-
   const saveDownloadRecord = useCallback(async (file: LocalAudioFile) => {
     await db.putDownload(file);
     setDownloads((prev) => {
@@ -479,19 +458,159 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const cancelDownload = useCallback((id: string) => {
+    const controller = abortControllersRef.current.get(id);
+    if (controller) {
+      controller.abort();
+      abortControllersRef.current.delete(id);
+    }
+  }, []);
+
+  const startAuthorizedDownload = useCallback(
+    async (input: StartDownloadInput): Promise<LocalAudioFile | null> => {
+      const id = createId("dl");
+      let guessedName = input.fileName || "audio-download.mp3";
+      if (!input.fileName) {
+        try {
+          const u = new URL(input.url);
+          const part = u.pathname.split("/").pop();
+          if (part) guessedName = decodeURIComponent(part);
+        } catch {
+          // keep default
+        }
+      }
+
+      const parsedMeta = parseArtistTitleFromFileName(guessedName);
+      const format: AudioFormat =
+        input.format ?? detectAudioFormat(guessedName) ?? settings.defaultAudioFormat;
+
+      const controller = new AbortController();
+      abortControllersRef.current.set(id, controller);
+
+      const initial: LocalAudioFile = {
+        id,
+        fileName: guessedName,
+        title: input.title || parsedMeta.title,
+        artist: input.artist || parsedMeta.artist,
+        format,
+        sizeBytes: 0,
+        receivedBytes: 0,
+        progress: 0,
+        mimeType: mimeForFormat(format),
+        status: "downloading",
+        sourceType: input.sourceType ?? "url",
+        sourceLabel: input.sourceLabel ?? "Direct Authorized URL",
+        sourceUrl: input.url,
+        license: input.license,
+        dateAdded: Date.now(),
+      };
+
+      setDownloads((prev) => [initial, ...prev]);
+
+      try {
+        const response = await fetch("/api/download", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: input.url }),
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          const errData = (await response.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errData.error || `Download failed (HTTP ${response.status}).`);
+        }
+
+        const totalLength = Number(response.headers.get("Content-Length") || "0");
+        const contentType = response.headers.get("Content-Type") || mimeForFormat(format);
+        const headerName = response.headers.get("X-Sonora-Filename") || guessedName;
+        const resolvedFormat =
+          input.format ?? detectAudioFormat(headerName, contentType) ?? format;
+
+        let blob: Blob;
+        if (response.body) {
+          const reader = response.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let received = 0;
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              received += value.byteLength;
+              const progress =
+                totalLength > 0 ? Math.min(99, Math.round((received / totalLength) * 100)) : 50;
+              setDownloads((prev) =>
+                prev.map((d) =>
+                  d.id === id
+                    ? { ...d, receivedBytes: received, sizeBytes: totalLength || received, progress }
+                    : d
+                )
+              );
+            }
+          }
+          blob = new Blob(chunks as BlobPart[], { type: contentType });
+        } else {
+          blob = await response.blob();
+        }
+
+        const durationMs = await readAudioDuration(blob);
+        const finalRecord: LocalAudioFile = {
+          ...initial,
+          fileName: headerName,
+          format: resolvedFormat,
+          sizeBytes: blob.size,
+          receivedBytes: blob.size,
+          progress: 100,
+          mimeType: contentType,
+          status: "completed",
+          durationMs,
+          blob,
+          errorMessage: undefined,
+        };
+
+        await saveDownloadRecord(finalRecord);
+        toast(`Downloaded "${headerName}".`, "success");
+        return finalRecord;
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          const cancelled: LocalAudioFile = {
+            ...initial,
+            status: "cancelled",
+            errorMessage: "Download cancelled by user.",
+          };
+          await saveDownloadRecord(cancelled);
+          toast(`Cancelled "${guessedName}".`, "info");
+          return cancelled;
+        }
+        const message = err instanceof Error ? err.message : "Download failed.";
+        const failed: LocalAudioFile = {
+          ...initial,
+          status: "failed",
+          errorMessage: message,
+        };
+        await saveDownloadRecord(failed);
+        toast(message, "error");
+        return failed;
+      } finally {
+        abortControllersRef.current.delete(id);
+      }
+    },
+    [saveDownloadRecord, settings.defaultAudioFormat, toast]
+  );
+
   const deleteDownloadRecord = useCallback(
     async (id: string) => {
+      cancelDownload(id);
       await db.deleteDownload(id);
       setDownloads((prev) => prev.filter((d) => d.id !== id));
       if (player.file?.id === id) {
-        if (audioRef.current) {
-          audioRef.current.pause();
-        }
+        if (audioRef.current) audioRef.current.pause();
         if (player.objectUrl) URL.revokeObjectURL(player.objectUrl);
         setPlayer({ file: null, objectUrl: null, isPlaying: false, currentTime: 0, duration: 0 });
       }
     },
-    [player]
+    [cancelDownload, player]
   );
 
   const updateSettings = useCallback(
@@ -505,13 +624,11 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
 
   const clearLibraryCache = useCallback(async () => {
     await db.clearAll();
-    clearStoredSession();
     setTracks([]);
     setPlaylists([]);
     setFolders([]);
     setDownloads([]);
     setSettings(DEFAULT_SETTINGS);
-    setSpotifySessionState(null);
     if (player.objectUrl) URL.revokeObjectURL(player.objectUrl);
     setPlayer({ file: null, objectUrl: null, isPlaying: false, currentTime: 0, duration: 0 });
     toast("Local library and cache cleared.", "success");
@@ -525,7 +642,7 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
       db.putPlaylists(sample.playlists),
     ]);
     await refreshData();
-    toast("Sample library loaded. Explore, reorder, or clear anytime in Settings.", "success");
+    toast("Sample library entries added.", "success");
   }, [refreshData, toast]);
 
   const restoreBackup = useCallback(
@@ -533,19 +650,14 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
       if (Array.isArray(payload.folders)) {
         for (const f of payload.folders) await db.putFolder(f);
       }
-      if (Array.isArray(payload.tracks)) {
-        await db.putTracks(payload.tracks);
-      }
-      if (Array.isArray(payload.playlists)) {
-        await db.putPlaylists(payload.playlists);
-      }
+      if (Array.isArray(payload.tracks)) await db.putTracks(payload.tracks);
+      if (Array.isArray(payload.playlists)) await db.putPlaylists(payload.playlists);
       await refreshData();
       toast("Backup restored to your local library.", "success");
     },
     [refreshData, toast]
   );
 
-  // Local audio player controls
   const playLocalFile = useCallback(
     (file: LocalAudioFile) => {
       if (!file.blob) {
@@ -562,10 +674,7 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
         }
         return;
       }
-
-      if (player.objectUrl) {
-        URL.revokeObjectURL(player.objectUrl);
-      }
+      if (player.objectUrl) URL.revokeObjectURL(player.objectUrl);
       const nextUrl = URL.createObjectURL(file.blob);
       setPlayer({
         file,
@@ -608,16 +717,9 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
       audioRef.current.pause();
       audioRef.current.src = "";
     }
-    if (player.objectUrl) {
-      URL.revokeObjectURL(player.objectUrl);
-    }
+    if (player.objectUrl) URL.revokeObjectURL(player.objectUrl);
     setPlayer({ file: null, objectUrl: null, isPlaying: false, currentTime: 0, duration: 0 });
   }, [player.objectUrl]);
-
-  const isSpotifyConnected = Boolean(spotifySession && !isSessionExpired(spotifySession));
-  const isSpotifyExpired = Boolean(
-    spotifySession && isSessionExpired(spotifySession) && !spotifySession.refreshToken
-  );
 
   const value = useMemo<SonoraContextValue>(
     () => ({
@@ -627,11 +729,9 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
       folders,
       downloads,
       settings,
-      spotifySession,
-      isSpotifyConnected,
-      isSpotifyExpired,
       addTrack,
-      addSpotifyTrack,
+      saveDiscoveryTrack,
+      updateTrack,
       toggleFavorite,
       updateTrackNotes,
       toggleTrackFolder,
@@ -644,14 +744,12 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
       addTrackToPlaylist,
       removeTrackFromPlaylist,
       reorderPlaylistTracks,
-      importSpotifyPlaylistBundle,
       saveDownloadRecord,
+      startAuthorizedDownload,
+      cancelDownload,
       deleteDownloadRecord,
       refreshData,
       updateSettings,
-      setSpotifySession,
-      connectSpotify,
-      disconnectSpotify,
       clearLibraryCache,
       loadSampleLibrary,
       restoreBackup,
@@ -669,11 +767,9 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
       folders,
       downloads,
       settings,
-      spotifySession,
-      isSpotifyConnected,
-      isSpotifyExpired,
       addTrack,
-      addSpotifyTrack,
+      saveDiscoveryTrack,
+      updateTrack,
       toggleFavorite,
       updateTrackNotes,
       toggleTrackFolder,
@@ -686,14 +782,12 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
       addTrackToPlaylist,
       removeTrackFromPlaylist,
       reorderPlaylistTracks,
-      importSpotifyPlaylistBundle,
       saveDownloadRecord,
+      startAuthorizedDownload,
+      cancelDownload,
       deleteDownloadRecord,
       refreshData,
       updateSettings,
-      setSpotifySession,
-      connectSpotify,
-      disconnectSpotify,
       clearLibraryCache,
       loadSampleLibrary,
       restoreBackup,
@@ -709,8 +803,6 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
   return (
     <SonoraContext.Provider value={value}>
       {children}
-
-      {/* Hidden HTML5 audio element for authorized local file playback */}
       <audio
         ref={audioRef}
         onTimeUpdate={(e) =>
@@ -724,7 +816,6 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
         onPlay={() => setPlayer((p) => ({ ...p, isPlaying: true }))}
       />
 
-      {/* Toast stack */}
       <div
         className="fixed top-4 right-4 z-[100] flex flex-col gap-2 pointer-events-none max-w-sm w-full px-4 sm:px-0"
         aria-live="polite"
@@ -732,7 +823,7 @@ export function SonoraProvider({ children }: { children: React.ReactNode }) {
         {toasts.map((item) => (
           <div
             key={item.id}
-            className="pointer-events-auto flex items-start gap-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] px-3.5 py-3 shadow-2xl text-sm text-white animate-in fade-in slide-in-from-top-2"
+            className="pointer-events-auto flex items-start gap-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] px-3.5 py-3 shadow-2xl text-sm text-white"
           >
             {item.type === "success" && (
               <CheckCircle2 className="h-4 w-4 text-[var(--accent)] shrink-0 mt-0.5" />

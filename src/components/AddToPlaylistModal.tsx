@@ -102,7 +102,6 @@ export function AddToPlaylistModal({ trackId, trackTitle, onClose }: AddToPlayli
                     <p className="text-sm font-medium text-white truncate">{pl.name}</p>
                     <p className="text-xs text-[var(--text-secondary)]">
                       {pl.trackIds.length} {pl.trackIds.length === 1 ? "song" : "songs"}
-                      {pl.source === "spotify" ? " • Spotify" : ""}
                     </p>
                   </div>
                   {alreadyIn && (

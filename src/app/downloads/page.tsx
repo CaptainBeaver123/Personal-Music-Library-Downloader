@@ -14,6 +14,7 @@ import {
   FileAudio,
   AlertCircle,
   CheckCircle2,
+  XCircle,
 } from "lucide-react";
 import { useSonora } from "@/components/SonoraProvider";
 import {
@@ -55,12 +56,15 @@ const FORMAT_BADGE_STYLES: Record<string, string> = {
   WAV: "bg-sky-500/15 text-sky-300 border-sky-500/25",
   MP3: "bg-amber-500/15 text-amber-300 border-amber-500/25",
   M4A: "bg-rose-500/15 text-rose-300 border-rose-500/25",
+  OGG: "bg-teal-500/15 text-teal-300 border-teal-500/25",
 };
 
 export default function DownloadsPage() {
   const {
     downloads,
     saveDownloadRecord,
+    startAuthorizedDownload,
+    cancelDownload,
     deleteDownloadRecord,
     playLocalFile,
     player,
@@ -85,7 +89,7 @@ export default function DownloadsPage() {
       const format = detectAudioFormat(file.name, file.type);
       if (!format) {
         toast(
-          `Unsupported format: "${file.name}". Supported: MP3, WAV, FLAC, M4A.`,
+          `Unsupported format: "${file.name}". Supported: MP3, WAV, FLAC, M4A, OGG.`,
           "error"
         );
         continue;
@@ -105,6 +109,7 @@ export default function DownloadsPage() {
         mimeType: file.type || mimeForFormat(format),
         status: "completed",
         sourceType: "upload",
+        sourceLabel: "Local Upload",
         durationMs,
         dateAdded: Date.now(),
         blob: file,
@@ -129,79 +134,17 @@ export default function DownloadsPage() {
 
     setImportingUrl(true);
     setUrlError(null);
-
-    const tempId = createId("url");
-    let guessedName = "audio-download.mp3";
-    try {
-      const u = new URL(trimmed);
-      guessedName = decodeURIComponent(u.pathname.split("/").pop() || guessedName);
-    } catch {
-      setUrlError("Please enter a valid HTTP or HTTPS direct download URL.");
-      setImportingUrl(false);
-      return;
-    }
-
-    const initialRecord: LocalAudioFile = {
-      id: tempId,
-      fileName: guessedName,
-      title: parseArtistTitleFromFileName(guessedName).title,
-      artist: parseArtistTitleFromFileName(guessedName).artist,
-      format: detectAudioFormat(guessedName) ?? "MP3",
-      sizeBytes: 0,
-      mimeType: "audio/mpeg",
-      status: "downloading",
+    const result = await startAuthorizedDownload({
+      url: trimmed,
       sourceType: "url",
-      sourceUrl: trimmed,
-      dateAdded: Date.now(),
-    };
-    await saveDownloadRecord(initialRecord);
+      sourceLabel: "Direct Authorized URL",
+    });
+    setImportingUrl(false);
 
-    try {
-      const response = await fetch("/api/download", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: trimmed }),
-      });
-
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || `Download failed (${response.status}).`);
-      }
-
-      const fileName = response.headers.get("X-Sonora-Filename") || guessedName;
-      const contentType = response.headers.get("Content-Type") || "audio/mpeg";
-      const blob = await response.blob();
-      const format = detectAudioFormat(fileName, contentType) ?? "MP3";
-      const durationMs = await readAudioDuration(blob);
-      const { title, artist } = parseArtistTitleFromFileName(fileName);
-
-      await saveDownloadRecord({
-        ...initialRecord,
-        fileName,
-        title,
-        artist,
-        format,
-        sizeBytes: blob.size,
-        mimeType: contentType,
-        status: "completed",
-        durationMs,
-        blob,
-        errorMessage: undefined,
-      });
-
+    if (result?.status === "completed") {
       setDirectUrl("");
-      toast(`Downloaded "${fileName}" (${formatBytes(blob.size)}).`, "success");
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to import audio URL.";
-      setUrlError(message);
-      await saveDownloadRecord({
-        ...initialRecord,
-        status: "failed",
-        errorMessage: message,
-      });
-      toast(message, "error");
-    } finally {
-      setImportingUrl(false);
+    } else if (result?.status === "failed") {
+      setUrlError(result.errorMessage || "Failed to import audio file.");
     }
   }
 
@@ -213,7 +156,8 @@ export default function DownloadsPage() {
             Downloads
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Manage audio files you own or have permission to download (MP3, WAV, FLAC, M4A).
+            Manage audio files you own or are authorized to download (MP3, WAV, FLAC, M4A,
+            OGG).
           </p>
         </div>
         <div className="inline-flex items-center gap-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] px-3.5 py-2 text-xs text-[var(--text-secondary)]">
@@ -229,15 +173,14 @@ export default function DownloadsPage() {
       <div className="rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] px-4 py-3 flex items-start gap-2.5 text-xs text-[var(--text-secondary)]">
         <ShieldCheck className="h-4 w-4 text-[var(--accent)] shrink-0 mt-0.5" />
         <p>
-          SONORA only supports uploading locally owned audio files and importing authorized
-          direct download links. Protected Spotify streams and DRM-restricted services are
-          not supported.
+          SONORA only supports uploading locally owned audio files and downloading from
+          explicitly authorized sources. Metadata-only results and protected streaming
+          platforms cannot be downloaded.
         </p>
       </div>
 
       {/* Upload & URL Import Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Local File Upload */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -260,7 +203,7 @@ export default function DownloadsPage() {
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".mp3,.wav,.flac,.m4a,audio/mpeg,audio/wav,audio/flac,audio/mp4"
+            accept=".mp3,.wav,.flac,.m4a,.ogg,.oga,audio/mpeg,audio/wav,audio/flac,audio/mp4,audio/ogg"
             className="hidden"
             onChange={(e) => {
               processLocalFiles(e.target.files);
@@ -272,11 +215,10 @@ export default function DownloadsPage() {
           </div>
           <p className="text-sm font-semibold text-white">Upload local audio files</p>
           <p className="text-xs text-[var(--text-secondary)] mt-1">
-            Drag & drop or click to browse • MP3, WAV, FLAC, M4A
+            Drag & drop or click to browse • MP3, WAV, FLAC, M4A, OGG
           </p>
         </div>
 
-        {/* Authorized Direct URL Import */}
         <div className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-6 flex flex-col justify-between">
           <div>
             <div className="flex items-center gap-2 mb-1.5">
@@ -286,8 +228,8 @@ export default function DownloadsPage() {
               </h2>
             </div>
             <p className="text-xs text-[var(--text-secondary)] mb-4">
-              Paste a direct link to a royalty-free, Bandcamp/label-owned, or personal audio
-              file (max 50 MB).
+              Paste a direct link to a royalty-free, open-licensed, or personal audio file
+              (max 50 MB).
             </p>
           </div>
 
@@ -297,7 +239,7 @@ export default function DownloadsPage() {
                 type="url"
                 value={directUrl}
                 onChange={(e) => setDirectUrl(e.target.value)}
-                placeholder="https://example.com/audio/my-track.mp3"
+                placeholder="https://example.com/audio/my-track.ogg"
                 required
                 className="flex-1 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--accent)]"
               />
@@ -337,8 +279,8 @@ export default function DownloadsPage() {
             <FileAudio className="h-8 w-8 text-zinc-500 mx-auto mb-3" />
             <p className="text-sm font-medium text-white">No local audio files yet</p>
             <p className="text-xs text-[var(--text-secondary)] mt-1">
-              Upload your owned MP3, WAV, FLAC, or M4A files or import an authorized link
-              above.
+              Upload your owned MP3, WAV, FLAC, M4A, or OGG files or download an authorized
+              track from Search.
             </p>
           </div>
         ) : (
@@ -346,7 +288,7 @@ export default function DownloadsPage() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  <th className="py-3 pl-5 pr-3">File Name</th>
+                  <th className="py-3 pl-5 pr-3">File Name & Source</th>
                   <th className="py-3 px-3">Format</th>
                   <th className="py-3 px-3 hidden sm:table-cell">Size</th>
                   <th className="py-3 px-3 hidden md:table-cell">Duration</th>
@@ -371,9 +313,17 @@ export default function DownloadsPage() {
                             {file.fileName}
                           </p>
                           <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                            {file.sourceType === "upload" ? "Local upload" : "Direct URL"} •{" "}
+                            {file.sourceLabel || file.sourceType} •{" "}
                             {formatDate(file.dateAdded)}
                           </p>
+                          {file.status === "downloading" && (
+                            <div className="mt-1.5 h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
+                              <div
+                                className="h-full bg-[var(--accent)] transition-all"
+                                style={{ width: `${file.progress ?? 15}%` }}
+                              />
+                            </div>
+                          )}
                         </div>
                       </td>
                       <td className="py-3 px-3">
@@ -399,7 +349,13 @@ export default function DownloadsPage() {
                         {file.status === "downloading" && (
                           <span className="inline-flex items-center gap-1 text-xs text-sky-400">
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            Downloading
+                            {file.progress ?? 0}%
+                          </span>
+                        )}
+                        {file.status === "cancelled" && (
+                          <span className="inline-flex items-center gap-1 text-xs text-zinc-400">
+                            <XCircle className="h-3.5 w-3.5" />
+                            Cancelled
                           </span>
                         )}
                         {file.status === "failed" && (
@@ -414,6 +370,15 @@ export default function DownloadsPage() {
                       </td>
                       <td className="py-3 pl-3 pr-5">
                         <div className="flex items-center justify-end gap-1">
+                          {file.status === "downloading" && (
+                            <button
+                              onClick={() => cancelDownload(file.id)}
+                              className="rounded-lg px-2 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/15"
+                              title="Cancel download"
+                            >
+                              Cancel
+                            </button>
+                          )}
                           {file.status === "completed" && file.blob && (
                             <>
                               <button

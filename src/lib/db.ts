@@ -14,6 +14,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   accent: "green",
   defaultSort: "dateAdded",
   displayName: "",
+  defaultAudioFormat: "MP3",
+  enabledSources: {
+    musicbrainz: true,
+    jamendo: true,
+    archive: true,
+  },
+  autoSaveDownloadedToLibrary: true,
 };
 
 type StoreName = "tracks" | "playlists" | "folders" | "downloads" | "settings";
@@ -38,7 +45,6 @@ function openDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains("tracks")) {
         const trackStore = db.createObjectStore("tracks", { keyPath: "id" });
         trackStore.createIndex("dateAdded", "dateAdded", { unique: false });
-        trackStore.createIndex("spotifyId", "spotifyId", { unique: false });
       }
       if (!db.objectStoreNames.contains("playlists")) {
         const playlistStore = db.createObjectStore("playlists", { keyPath: "id" });
@@ -163,7 +169,15 @@ export const db = {
       "settings",
       "app"
     );
-    return { ...DEFAULT_SETTINGS, ...(record?.value ?? {}) };
+    const saved = record?.value ?? {};
+    return {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+      enabledSources: {
+        ...DEFAULT_SETTINGS.enabledSources,
+        ...(saved.enabledSources ?? {}),
+      },
+    };
   },
   async saveSettings(settings: AppSettings): Promise<void> {
     await putInStore("settings", { key: "app", value: settings });

@@ -45,6 +45,7 @@ function isAllowedAudioExtension(pathname: string): string | null {
   if (lower.endsWith(".wav")) return "audio/wav";
   if (lower.endsWith(".flac")) return "audio/flac";
   if (lower.endsWith(".m4a")) return "audio/mp4";
+  if (lower.endsWith(".ogg") || lower.endsWith(".oga")) return "audio/ogg";
   return null;
 }
 
@@ -61,7 +62,10 @@ function isAllowedAudioMime(contentType: string): boolean {
     mime.includes("audio/mp4") ||
     mime.includes("audio/m4a") ||
     mime.includes("audio/x-m4a") ||
-    mime.includes("audio/aac")
+    mime.includes("audio/aac") ||
+    mime.includes("audio/ogg") ||
+    mime.includes("audio/vorbis") ||
+    mime.includes("audio/opus")
   );
 }
 

@@ -1,16 +1,23 @@
-export type AudioFormat = "MP3" | "WAV" | "FLAC" | "M4A";
+export type AudioFormat = "MP3" | "WAV" | "FLAC" | "M4A" | "OGG";
 
-export type TrackSource = "spotify" | "local" | "manual";
+export type TrackSource = "musicbrainz" | "jamendo" | "archive" | "local" | "manual";
+
+export type ProviderFilter = "all" | "jamendo" | "archive" | "metadata";
+
+export type SearchFilter = "all" | "track" | "artist" | "album";
 
 export interface Track {
   id: string;
-  spotifyId?: string;
   title: string;
   artist: string;
   album: string;
   albumArt?: string;
+  releaseYear?: string;
   durationMs: number;
-  spotifyUrl?: string;
+  externalUrl?: string;
+  license?: string;
+  downloadUrl?: string;
+  downloadable?: boolean;
   isFavorite: boolean;
   notes: string;
   folderIds: string[];
@@ -24,10 +31,7 @@ export interface Playlist {
   name: string;
   description: string;
   coverUrl?: string;
-  source: "custom" | "spotify";
-  spotifyId?: string;
-  spotifyUrl?: string;
-  ownerName?: string;
+  referenceUrl?: string;
   trackIds: string[];
   createdAt: number;
   updatedAt: number;
@@ -40,7 +44,7 @@ export interface Folder {
   createdAt: number;
 }
 
-export type DownloadStatus = "completed" | "downloading" | "failed";
+export type DownloadStatus = "completed" | "downloading" | "failed" | "cancelled";
 
 export interface LocalAudioFile {
   id: string;
@@ -49,10 +53,14 @@ export interface LocalAudioFile {
   artist: string;
   format: AudioFormat;
   sizeBytes: number;
+  receivedBytes?: number;
+  progress?: number;
   mimeType: string;
   status: DownloadStatus;
-  sourceType: "upload" | "url";
+  sourceType: "upload" | "url" | "jamendo" | "archive";
+  sourceLabel?: string;
   sourceUrl?: string;
+  license?: string;
   errorMessage?: string;
   durationMs?: number;
   dateAdded: number;
@@ -61,57 +69,61 @@ export interface LocalAudioFile {
 
 export type ThemeMode = "dark" | "midnight";
 export type AccentOption = "green" | "coral" | "blue" | "amber";
-export type TrackSortOption = "dateAdded" | "title" | "artist";
+export type TrackSortOption = "dateAdded" | "title" | "artist" | "album";
 
 export interface AppSettings {
   theme: ThemeMode;
   accent: AccentOption;
   defaultSort: TrackSortOption;
   displayName: string;
-}
-
-export interface SpotifyUserProfile {
-  id: string;
-  display_name: string | null;
-  email?: string;
-  images?: Array<{ url: string; height: number | null; width: number | null }>;
-  external_urls?: { spotify?: string };
-  product?: string;
-}
-
-export interface SpotifySession {
-  accessToken: string;
-  refreshToken?: string;
-  expiresAt: number;
-  tokenType: string;
-  scope: string;
-  user?: SpotifyUserProfile;
-}
-
-export interface SpotifyTrackItem {
-  id: string;
-  name: string;
-  duration_ms: number;
-  external_urls: { spotify: string };
-  artists: Array<{ id: string; name: string }>;
-  album: {
-    id: string;
-    name: string;
-    release_date?: string;
-    images: Array<{ url: string; width: number | null; height: number | null }>;
+  defaultAudioFormat: AudioFormat;
+  enabledSources: {
+    musicbrainz: boolean;
+    jamendo: boolean;
+    archive: boolean;
   };
+  autoSaveDownloadedToLibrary: boolean;
 }
 
-export interface SpotifyPlaylistSummary {
+export interface DiscoveryTrack {
   id: string;
-  name: string;
-  description: string | null;
-  images: Array<{ url: string; width: number | null; height: number | null }> | null;
-  external_urls: { spotify: string };
-  owner: { display_name?: string; id: string };
-  tracks?: { total: number };
-  items?: { total: number };
-  public?: boolean | null;
+  provider: "musicbrainz" | "jamendo" | "archive";
+  providerLabel: string;
+  title: string;
+  artist: string;
+  album: string;
+  releaseYear?: string;
+  durationMs: number;
+  albumArt?: string;
+  externalUrl?: string;
+  license: string;
+  downloadable: boolean;
+  downloadUrl?: string;
+  downloadFormat?: AudioFormat;
+  audioNote: string;
 }
 
-export type SearchFilter = "all" | "track" | "artist" | "album";
+export interface ProviderStatus {
+  provider: "musicbrainz" | "jamendo" | "archive";
+  label: string;
+  ok: boolean;
+  count: number;
+  message?: string;
+}
+
+export interface UnifiedSearchResponse {
+  query: string;
+  filter: SearchFilter;
+  source: ProviderFilter;
+  page: number;
+  pageSize: number;
+  results: DiscoveryTrack[];
+  providers: ProviderStatus[];
+  hasMore: boolean;
+}
+
+export interface ParsedSpotifyLink {
+  type: "track" | "playlist" | "album" | "artist";
+  id: string;
+  originalUrl: string;
+}

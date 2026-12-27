@@ -1,104 +1,47 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import {
   ListMusic,
   Plus,
-  Download,
-  RefreshCw,
   Trash2,
   ArrowUp,
   ArrowDown,
-  ExternalLink,
-  Loader2,
   FileSpreadsheet,
   FileJson,
   FileAudio,
-  AlertCircle,
   GripVertical,
+  Search,
+  ExternalLink,
 } from "lucide-react";
 import { useSonora } from "@/components/SonoraProvider";
 import { Artwork } from "@/components/Artwork";
-import {
-  getSpotifyPlaylistTracks,
-  getUserSpotifyPlaylists,
-  SpotifySessionExpiredError,
-} from "@/lib/spotify";
 import {
   exportPlaylistToCsv,
   exportPlaylistToJson,
   exportPlaylistToM3u,
 } from "@/lib/export";
-import { formatDuration } from "@/lib/format";
-import type {
-  Playlist,
-  SpotifyPlaylistSummary,
-  SpotifyTrackItem,
-  Track,
-} from "@/types/music";
-
-function mapSpotifyPlaylistBundle(
-  summary: SpotifyPlaylistSummary,
-  items: SpotifyTrackItem[]
-): { playlist: Playlist; tracks: Track[] } {
-  const now = Date.now();
-  const mappedTracks: Track[] = items.map((item, idx) => ({
-    id: `sp_${item.id}`,
-    spotifyId: item.id,
-    title: item.name,
-    artist: item.artists.map((a) => a.name).join(", "),
-    album: item.album?.name ?? "Unknown Album",
-    albumArt: item.album?.images?.[0]?.url ?? item.album?.images?.[1]?.url,
-    durationMs: item.duration_ms || 0,
-    spotifyUrl: item.external_urls?.spotify,
-    isFavorite: false,
-    notes: "",
-    folderIds: [],
-    dateAdded: now - idx,
-    source: "spotify",
-  }));
-
-  const playlist: Playlist = {
-    id: `sp_pl_${summary.id}`,
-    name: summary.name,
-    description: summary.description || "",
-    coverUrl: summary.images?.[0]?.url,
-    source: "spotify",
-    spotifyId: summary.id,
-    spotifyUrl: summary.external_urls?.spotify,
-    ownerName: summary.owner?.display_name || summary.owner?.id,
-    trackIds: Array.from(new Set(mappedTracks.map((t) => t.id))),
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  return { playlist, tracks: mappedTracks };
-}
+import { formatDuration, parseSpotifyReferenceUrl } from "@/lib/format";
+import type { Track } from "@/types/music";
 
 export default function PlaylistsPage() {
   const {
     playlists,
     tracks,
     downloads,
-    isSpotifyConnected,
-    connectSpotify,
     createPlaylist,
     deletePlaylist,
     removeTrackFromPlaylist,
     reorderPlaylistTracks,
-    importSpotifyPlaylistBundle,
     toast,
   } = useSonora();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
+  const [newRefUrl, setNewRefUrl] = useState("");
   const [showCreateForm, setShowCreateForm] = useState(false);
-
-  const [spotifyPlaylists, setSpotifyPlaylists] = useState<SpotifyPlaylistSummary[]>([]);
-  const [loadingSpotify, setLoadingSpotify] = useState(false);
-  const [importingId, setImportingId] = useState<string | null>(null);
-  const [spotifyError, setSpotifyError] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
 
   const activePlaylist =
@@ -112,51 +55,15 @@ export default function PlaylistsPage() {
   async function handleCreatePlaylist(e: React.FormEvent) {
     e.preventDefault();
     if (!newName.trim()) return;
-    const pl = await createPlaylist(newName, newDesc);
+    const parsed = newRefUrl.trim() ? parseSpotifyReferenceUrl(newRefUrl) : null;
+    const refToSave = parsed ? parsed.originalUrl : newRefUrl.trim() || undefined;
+    const pl = await createPlaylist(newName, newDesc, refToSave);
     setSelectedId(pl.id);
     setNewName("");
     setNewDesc("");
+    setNewRefUrl("");
     setShowCreateForm(false);
     toast(`Created playlist "${pl.name}".`, "success");
-  }
-
-  async function handleLoadSpotifyPlaylists() {
-    setLoadingSpotify(true);
-    setSpotifyError(null);
-    try {
-      const items = await getUserSpotifyPlaylists(50);
-      setSpotifyPlaylists(items);
-      if (items.length === 0) {
-        toast("No Spotify playlists found on this account.", "info");
-      }
-    } catch (err) {
-      if (err instanceof SpotifySessionExpiredError) {
-        setSpotifyError("Your Spotify session expired. Reconnect to load playlists.");
-      } else {
-        setSpotifyError(err instanceof Error ? err.message : "Failed to load Spotify playlists.");
-      }
-    } finally {
-      setLoadingSpotify(false);
-    }
-  }
-
-  async function handleImportSpotifyPlaylist(summary: SpotifyPlaylistSummary) {
-    setImportingId(summary.id);
-    try {
-      const items = await getSpotifyPlaylistTracks(summary.id);
-      const { playlist, tracks: mappedTracks } = mapSpotifyPlaylistBundle(summary, items);
-
-      await importSpotifyPlaylistBundle(playlist, mappedTracks);
-      setSelectedId(playlist.id);
-      toast(`Imported "${summary.name}" (${playlist.trackIds.length} songs).`, "success");
-    } catch (err) {
-      toast(
-        err instanceof Error ? err.message : "Failed to import playlist from Spotify.",
-        "error"
-      );
-    } finally {
-      setImportingId(null);
-    }
   }
 
   async function moveTrack(index: number, direction: -1 | 1) {
@@ -185,10 +92,10 @@ export default function PlaylistsPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Spotify Playlists
+            Playlists
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Import personal Spotify playlists, build custom collections, reorder songs, and
+            Create custom playlists, reorder songs, attach optional reference URLs, and
             export CSV, JSON, or M3U.
           </p>
         </div>
@@ -200,27 +107,13 @@ export default function PlaylistsPage() {
             <Plus className="h-4 w-4" />
             New Playlist
           </button>
-          {isSpotifyConnected ? (
-            <button
-              onClick={handleLoadSpotifyPlaylists}
-              disabled={loadingSpotify}
-              className="inline-flex items-center gap-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-strong)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors"
-            >
-              {loadingSpotify ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <RefreshCw className="h-4 w-4" />
-              )}
-              Fetch Spotify Playlists
-            </button>
-          ) : (
-            <button
-              onClick={() => connectSpotify().catch(() => {})}
-              className="inline-flex items-center gap-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-strong)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--bg-hover)] transition-colors"
-            >
-              Connect Spotify
-            </button>
-          )}
+          <Link
+            href="/search"
+            className="inline-flex items-center gap-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-strong)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--bg-hover)] transition-colors"
+          >
+            <Search className="h-4 w-4" />
+            Discover Tracks
+          </Link>
         </div>
       </div>
 
@@ -236,7 +129,7 @@ export default function PlaylistsPage() {
               type="text"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="Playlist name"
+              placeholder="Playlist name *"
               required
               className="rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--accent)]"
             />
@@ -248,6 +141,13 @@ export default function PlaylistsPage() {
               className="rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--accent)]"
             />
           </div>
+          <input
+            type="text"
+            value={newRefUrl}
+            onChange={(e) => setNewRefUrl(e.target.value)}
+            placeholder="Optional reference URL (saved as text only — no external API calls)"
+            className="w-full rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] px-3.5 py-2 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--accent)]"
+          />
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -266,75 +166,18 @@ export default function PlaylistsPage() {
         </form>
       )}
 
-      {/* Spotify Import Drawer */}
-      {spotifyError && (
-        <div className="rounded-xl bg-rose-500/10 border border-rose-500/20 px-4 py-3 text-sm text-rose-200 flex items-center gap-2.5">
-          <AlertCircle className="h-4 w-4 text-rose-400 shrink-0" />
-          <span>{spotifyError}</span>
-        </div>
-      )}
-
-      {spotifyPlaylists.length > 0 && (
-        <section className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-white">
-              Available on Spotify ({spotifyPlaylists.length})
-            </h2>
-            <button
-              onClick={() => setSpotifyPlaylists([])}
-              className="text-xs text-[var(--text-secondary)] hover:text-white"
-            >
-              Hide
-            </button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {spotifyPlaylists.map((pl) => {
-              const count = pl.items?.total ?? pl.tracks?.total ?? 0;
-              const isImported = playlists.some((existing) => existing.spotifyId === pl.id);
-              return (
-                <div
-                  key={pl.id}
-                  className="flex items-center gap-3 rounded-xl bg-[var(--bg-primary)]/70 border border-[var(--border-subtle)] p-3"
-                >
-                  <Artwork src={pl.images?.[0]?.url} alt={pl.name} size="md" />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium text-white truncate">{pl.name}</p>
-                    <p className="text-xs text-[var(--text-secondary)] truncate">
-                      {count} tracks • {pl.owner?.display_name || "Spotify"}
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => handleImportSpotifyPlaylist(pl)}
-                    disabled={importingId === pl.id}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--accent)] hover:text-[var(--accent-contrast)] disabled:opacity-50 transition-colors shrink-0"
-                  >
-                    {importingId === pl.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" />
-                    )}
-                    {isImported ? "Sync" : "Import"}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
       {/* Playlists Master/Detail */}
       {playlists.length === 0 ? (
         <div className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-10 text-center">
           <ListMusic className="h-9 w-9 text-zinc-500 mx-auto mb-3" />
           <p className="text-base font-medium text-white">No playlists yet</p>
           <p className="text-sm text-[var(--text-secondary)] mt-1 max-w-md mx-auto">
-            Create a custom playlist or connect Spotify to import your personal playlists
-            for organization and export.
+            Create a custom playlist to organize saved tracks and export metadata to CSV,
+            JSON, or M3U.
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Playlist Sidebar List */}
           <div className="lg:col-span-4 space-y-2">
             {playlists.map((pl) => {
               const active = activePlaylist?.id === pl.id;
@@ -352,8 +195,7 @@ export default function PlaylistsPage() {
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold text-white truncate">{pl.name}</p>
                     <p className="text-xs text-[var(--text-secondary)]">
-                      {pl.trackIds.length} {pl.trackIds.length === 1 ? "song" : "songs"} •{" "}
-                      {pl.source === "spotify" ? "Spotify" : "Custom"}
+                      {pl.trackIds.length} {pl.trackIds.length === 1 ? "song" : "songs"}
                     </p>
                   </div>
                 </button>
@@ -361,7 +203,6 @@ export default function PlaylistsPage() {
             })}
           </div>
 
-          {/* Selected Playlist Details */}
           {activePlaylist && (
             <div className="lg:col-span-8 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-start gap-4 justify-between">
@@ -369,9 +210,7 @@ export default function PlaylistsPage() {
                   <Artwork src={activePlaylist.coverUrl} alt={activePlaylist.name} size="lg" />
                   <div className="min-w-0">
                     <span className="inline-block text-[10px] font-semibold uppercase tracking-wider text-[var(--accent)] mb-1">
-                      {activePlaylist.source === "spotify"
-                        ? "Imported Spotify Playlist"
-                        : "Custom Playlist"}
+                      Custom Playlist
                     </span>
                     <h2 className="text-xl font-bold text-white truncate">
                       {activePlaylist.name}
@@ -383,7 +222,6 @@ export default function PlaylistsPage() {
                     )}
                     <p className="text-xs text-[var(--text-muted)] mt-1.5">
                       {activeTracks.length} {activeTracks.length === 1 ? "song" : "songs"}
-                      {activePlaylist.ownerName ? ` • By ${activePlaylist.ownerName}` : ""}
                     </p>
                   </div>
                 </div>
@@ -434,20 +272,19 @@ export default function PlaylistsPage() {
                   <FileAudio className="h-3.5 w-3.5 text-amber-400" />
                   M3U
                 </button>
-                {activePlaylist.spotifyUrl && (
+                {activePlaylist.referenceUrl && (
                   <a
-                    href={activePlaylist.spotifyUrl}
+                    href={activePlaylist.referenceUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:text-[var(--accent)] ml-auto transition-colors"
                   >
-                    Open in Spotify
+                    Reference Link
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>
                 )}
               </div>
 
-              {/* Track List with Reordering */}
               {activeTracks.length === 0 ? (
                 <div className="rounded-xl bg-[var(--bg-primary)]/50 border border-dashed border-[var(--border-subtle)] py-10 text-center">
                   <p className="text-sm text-[var(--text-secondary)]">

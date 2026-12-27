@@ -13,7 +13,7 @@ const plusJakarta = Plus_Jakarta_Sans({
 export const metadata: Metadata = {
   title: "SONORA — Your Personal Music Library",
   description:
-    "Connect Spotify, import playlists, discover tracks, organize your personal music library, and manage authorized audio files.",
+    "Independent music discovery, personal music library management, custom playlists, and authorized audio downloads.",
 };
 
 export default function RootLayout({
