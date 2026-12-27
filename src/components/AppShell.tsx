@@ -16,6 +16,7 @@ import {
   Pause,
   AudioLines,
   HardDrive,
+  FileInput,
 } from "lucide-react";
 import { useSonora } from "@/components/SonoraProvider";
 import { formatDuration } from "@/lib/format";
@@ -23,6 +24,7 @@ import { formatDuration } from "@/lib/format";
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/search", label: "Search Music", icon: Search },
+  { href: "/import", label: "Import Playlist", icon: FileInput },
   { href: "/playlists", label: "Playlists", icon: ListMusic },
   { href: "/library", label: "My Library", icon: Library },
   { href: "/downloads", label: "Downloads", icon: Download },
